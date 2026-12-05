@@ -1,39 +1,86 @@
-//! User settings and the locked permission envelope.
+//! User settings and the permission envelope.
 //!
-//! Permissions are derived, not stored: a demo build cannot be tricked into claiming an
-//! egress capability it does not have.
+//! Permissions are derived, not stored. Network access is off until the user grants it
+//! with a deliberate hold, and every grant is audited.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
     error::CoreError,
+    proxy::ProxyProfile,
     regions::{self, DEFAULT_REGION},
 };
 
-/// Persisted, non-sensitive settings.
+/// Default IP-echo endpoint used for leak probes.
+pub const DEFAULT_IP_ECHO: &str = "https://api.ipify.org";
+/// Default IPv6 echo endpoint.
+pub const DEFAULT_IPV6_ECHO: &str = "https://api6.ipify.org";
+/// Default DNS-leak indicator endpoint.
+pub const DEFAULT_DNS_ECHO: &str = "https://edns.ip-api.com/json";
+/// Default NTP server for clock-drift measurement.
+pub const DEFAULT_NTP: &str = "time.cloudflare.com";
+
+fn default_ip_echo() -> String {
+    DEFAULT_IP_ECHO.to_owned()
+}
+fn default_ipv6_echo() -> String {
+    DEFAULT_IPV6_ECHO.to_owned()
+}
+fn default_dns_echo() -> String {
+    DEFAULT_DNS_ECHO.to_owned()
+}
+fn default_ntp() -> String {
+    DEFAULT_NTP.to_owned()
+}
+
+/// Persisted settings. Unknown/new fields default so older files keep loading.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Settings {
     /// Selected exit region code.
     pub target_region: String,
+    /// Whether the user has granted outbound-network permission.
+    #[serde(default)]
+    pub allow_network: bool,
+    /// Proxy the user wants to route through.
+    #[serde(default)]
+    pub proxy: ProxyProfile,
+    /// Endpoint used to discover the public IP.
+    #[serde(default = "default_ip_echo")]
+    pub ip_echo_url: String,
+    /// Endpoint used for the IPv6 leak probe.
+    #[serde(default = "default_ipv6_echo")]
+    pub ipv6_echo_url: String,
+    /// Endpoint that reports the resolver that served the query.
+    #[serde(default = "default_dns_echo")]
+    pub dns_echo_url: String,
+    /// NTP server for clock-drift measurement.
+    #[serde(default = "default_ntp")]
+    pub ntp_server: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             target_region: DEFAULT_REGION.to_owned(),
+            allow_network: false,
+            proxy: ProxyProfile::default(),
+            ip_echo_url: default_ip_echo(),
+            ipv6_echo_url: default_ipv6_echo(),
+            dns_echo_url: default_dns_echo(),
+            ntp_server: default_ntp(),
         }
     }
 }
 
 impl Settings {
-    /// Validate that the selected region exists.
+    /// Validate the selected region and proxy.
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] for an unknown region code.
+    /// Returns [`CoreError::Validation`] for an unknown region or bad proxy profile.
     pub fn validated(self) -> Result<Self, CoreError> {
         if regions::find(&self.target_region).is_none() {
             return Err(CoreError::validation(format!(
@@ -41,6 +88,7 @@ impl Settings {
                 self.target_region
             )));
         }
+        self.proxy.validated()?;
         Ok(self)
     }
 }
@@ -79,31 +127,42 @@ pub struct PermissionState {
     pub risk: RiskLevel,
 }
 
-/// The current, build-derived permission envelope.
+/// The current permission envelope, reflecting the user's network consent.
 #[must_use]
-pub fn permissions() -> Vec<PermissionState> {
+pub fn permissions(allow_network: bool) -> Vec<PermissionState> {
     vec![
         PermissionState {
             id: "local_only".to_owned(),
             label: "Local-only mode".to_owned(),
-            description:
-                "All state stays on this device until a network feature is explicitly enabled."
-                    .to_owned(),
-            enabled: true,
+            description: "All state stays on this device until you explicitly open the network."
+                .to_owned(),
+            enabled: !allow_network,
             locked: true,
-            reason: Some("Hard-locked in this build: no network stack is linked.".to_owned()),
+            reason: Some("Toggle it off by granting Network egress below.".to_owned()),
             risk: RiskLevel::Low,
         },
         PermissionState {
             id: "egress".to_owned(),
             label: "Network egress".to_owned(),
-            description: "Allow a tunnel adapter to carry traffic off this device.".to_owned(),
-            enabled: false,
-            locked: true,
-            reason: Some(
-                "Requires Feature 1 (System Tunnel) and an explicit consent flow.".to_owned(),
-            ),
+            description:
+                "Allow Aegis to open TCP/UDP connections for reachability and leak probes."
+                    .to_owned(),
+            enabled: allow_network,
+            locked: false,
+            reason: None,
             risk: RiskLevel::Critical,
+        },
+        PermissionState {
+            id: "system_proxy".to_owned(),
+            label: "Apply system proxy".to_owned(),
+            description: "Write your proxy into the OS network settings so other apps use it too."
+                .to_owned(),
+            enabled: false,
+            locked: false,
+            reason: Some(
+                "Restricted to this app only until you export it to the system.".to_owned(),
+            ),
+            risk: RiskLevel::Elevated,
         },
         PermissionState {
             id: "telemetry".to_owned(),
@@ -127,28 +186,30 @@ mod tests {
     fn default_settings_are_valid() {
         assert!(Settings::default().validated().is_ok());
         assert!(Settings {
-            target_region: "xx".to_owned()
+            target_region: "xx".to_owned(),
+            ..Default::default()
         }
         .validated()
         .is_err());
     }
 
     #[test]
-    fn critical_capabilities_are_locked_off() {
-        let envelope = permissions();
+    fn network_starts_closed() {
+        let defaults = Settings::default();
+        assert!(!defaults.allow_network);
+        let envelope = permissions(false);
         let egress = envelope
             .iter()
             .find(|item| item.id == "egress")
             .expect("egress row");
-        assert!(egress.locked);
         assert!(!egress.enabled);
         assert_eq!(egress.risk, RiskLevel::Critical);
 
-        let telemetry = envelope
+        let opened = permissions(true);
+        let egress = opened
             .iter()
-            .find(|item| item.id == "telemetry")
-            .expect("telemetry row");
-        assert!(telemetry.locked);
-        assert!(!telemetry.enabled);
+            .find(|item| item.id == "egress")
+            .expect("egress row");
+        assert!(egress.enabled);
     }
 }

@@ -2,6 +2,7 @@
 import type { AuditSummary } from "./AuditSummary";
 import type { ClockAlignment } from "./ClockAlignment";
 import type { FeatureCard } from "./FeatureCard";
+import type { HostInfo } from "./HostInfo";
 import type { PermissionState } from "./PermissionState";
 import type { RegionProfile } from "./RegionProfile";
 import type { ShieldStatus } from "./ShieldStatus";
@@ -63,4 +64,8 @@ permissions: Array<PermissionState>,
 /**
  * Feature cards for the deck.
  */
-features: Array<FeatureCard>, };
+features: Array<FeatureCard>, 
+/**
+ * Host facts.
+ */
+host: HostInfo, };

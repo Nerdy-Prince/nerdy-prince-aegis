@@ -60,6 +60,21 @@ pub struct VerifiedMoment {
     pub label: String,
 }
 
+/// Host facts shown in the app (OS, memory, cores).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostInfo {
+    /// Operating system (`linux`, `macos`, `windows`).
+    pub os: String,
+    /// CPU architecture.
+    pub arch: String,
+    /// Total physical memory in megabytes (`0` when unknown).
+    pub total_memory_mb: u32,
+    /// Logical CPU cores.
+    pub cpu_cores: u32,
+}
+
 /// Complete dashboard snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -91,4 +106,6 @@ pub struct SystemStatus {
     pub permissions: Vec<PermissionState>,
     /// Feature cards for the deck.
     pub features: Vec<FeatureCard>,
+    /// Host facts.
+    pub host: HostInfo,
 }

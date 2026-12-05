@@ -202,11 +202,10 @@
   inset: 0;
   background: repeating-conic-gradient(
     from 0deg,
-    rgba(201, 162, 75, 0.14) 0deg 0.3deg,
+    rgba(201, 162, 75, 0.12) 0deg 0.3deg,
     transparent 0.3deg 9deg
   );
-  -webkit-mask-image: radial-gradient(circle at 50% 42%, transparent 0 16%, #000 40%, transparent 76%);
-  mask-image: radial-gradient(circle at 50% 42%, transparent 0 16%, #000 40%, transparent 76%);
+  opacity: 0.8;
 }
 
 .emblem-static {

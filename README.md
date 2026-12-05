@@ -12,10 +12,27 @@ verifiable and every action auditable.
 HUD. Red is identity and energy, brass is authority and craft, **cyan is confirmed safety
 only**. The tone is theatrical, never mocking.
 
-> **Status:** this milestone ships the app skeleton, the complete design system, navigation,
-> and one fully polished **Command Center** dashboard with placeholder data. The three core
-> features (System Tunnel, Clock & Identity sync, Application Tunnel) are scaffolded behind
-> a documented `ShieldFeature` contract.
+> **Status (v0.2 “Aegis Core”):** the shell was rewritten as a **pure‑Rust egui app** (no web
+> engine): ~85 MB RSS idle instead of ~300 MB, and it performs **real** reachability and
+> IP‑leak probes. The design is now **purple cyberpunk glass**. The previous Tauri/WebKit
+> shell remains in `src-tauri/` as a legacy reference. Features 1–3 are on the roadmap
+> behind a documented contract; nothing is claimed safe by default.
+
+## Two shells
+
+| Shell | Path | Memory | Stack |
+|-------|------|--------|-------|
+| **Aegis Core (current)** | `app/` | ~85 MB | pure Rust · egui/eframe · no WebView |
+| Tauri (legacy reference) | `src-tauri/` | ~300 MB | Tauri 2 · WebKit |
+
+Build and run the current app:
+
+```bash
+cargo run -p aegis-app                 # desktop app
+cargo run -p aegis-app -- --selftest   # headless: run the real probes and print JSON
+./app/packaging/build-linux.sh         # .deb + .tar.gz (Linux)
+./app/packaging/build-macos.sh         # .app + .zip (macOS)
+```
 
 ---
 
@@ -109,11 +126,10 @@ cargo deny check              # advisories · licenses · sources · bans
 npm run bindings              # regenerate src/lib/bindings from Rust
 ```
 
-Performance: cold start ~0.85 s. Memory on Linux is WebKit-dominated — ~340 MB PSS
-(~505 MB RSS summed across processes) with FX on, ~300 MB PSS in Low FX; the 3D scene
-itself is nearly free. This is inherent to any WebView shell (an Electron build of the
-same UI would be roughly double). The app auto-suspends the 3D scenes after two idle
-minutes, and Low FX in the status strip removes WebGL/grain entirely.
+Performance: the current pure‑Rust shell idles at **~85 MB RSS** with an 11 MB binary and
+sub‑second cold start. The legacy Tauri/WebKit shell (kept for reference) uses ~300 MB.
+The 3D/A glass visuals are drawn natively, so there is no web engine and no GPU overflow:
+turning background animation off drops CPU to near idle.
 
 ---
 

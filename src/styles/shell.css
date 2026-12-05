@@ -44,35 +44,15 @@
     linear-gradient(180deg, #07060a 0%, #0a0710 55%, #07060a 100%);
 }
 
-.backdrop__static::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 58%;
-  width: min(88vw, 1200px);
-  aspect-ratio: 1;
-  transform: translate(-50%, -50%);
-  background: repeating-conic-gradient(
-    from 0deg,
-    rgba(201, 162, 75, 0.09) 0deg 0.22deg,
-    transparent 0.22deg 7.5deg
-  );
-  -webkit-mask-image: radial-gradient(circle, transparent 0 12%, #000 34%, transparent 70%);
-  mask-image: radial-gradient(circle, transparent 0 12%, #000 34%, transparent 70%);
-  opacity: 0.72;
-}
-
 .backdrop__grid {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(rgba(25, 242, 230, 0.032) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(25, 242, 230, 0.032) 1px, transparent 1px);
+    linear-gradient(rgba(25, 242, 230, 0.028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(25, 242, 230, 0.028) 1px, transparent 1px);
   background-size: 74px 74px;
-  background-position: center;
-  -webkit-mask-image: linear-gradient(180deg, transparent 42%, #000 78%, transparent 100%);
-  mask-image: linear-gradient(180deg, transparent 42%, #000 78%, transparent 100%);
-  opacity: 0.7;
+  background-position: center bottom;
+  opacity: 0.45;
 }
 
 .backdrop__glow {
@@ -82,8 +62,7 @@
   width: 80vw;
   height: 60vh;
   transform: translateX(-50%);
-  background: radial-gradient(ellipse at center, rgba(224, 18, 43, 0.14), transparent 68%);
-  animation: pulse-soft 9s ease-in-out infinite;
+  background: radial-gradient(ellipse at center, rgba(224, 18, 43, 0.13), transparent 68%);
 }
 
 .backdrop__fade {
@@ -93,7 +72,7 @@
 }
 
 html[data-fx="low"] .backdrop__glow {
-  animation: none;
+  opacity: 0.7;
 }
 
 /* -------------------------------------------------------------- status strip */

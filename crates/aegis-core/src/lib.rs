@@ -20,19 +20,23 @@ pub mod audit;
 pub mod clock;
 pub mod error;
 pub mod features;
+pub mod proxy;
 pub mod regions;
 pub mod report;
 pub mod settings;
 pub mod status;
 
-pub use audit::{AuditEntry, AuditKind, AuditStore, AuditSummary, NewAuditEvent};
+pub use audit::{
+    AuditActor, AuditEntry, AuditKind, AuditSeverity, AuditStore, AuditSummary, NewAuditEvent,
+};
 pub use clock::ClockAlignment;
 pub use error::{CoreError, IpcErrorBody};
 pub use features::{FeatureCard, FeatureScope, FeatureState};
+pub use proxy::{ProxyKind, ProxyProfile};
 pub use regions::{RegionProfile, DEFAULT_REGION};
 pub use report::{CheckState, LeakCheck, LeakReport, Verdict};
 pub use settings::{PermissionState, RiskLevel, Settings};
-pub use status::{ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment};
+pub use status::{HostInfo, ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment};
 
 /// Display name shown in diagnostics and exported reports.
 pub const APP_NAME: &str = "Nerdy Prince Aegis";

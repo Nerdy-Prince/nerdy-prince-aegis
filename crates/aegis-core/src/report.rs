@@ -15,6 +15,8 @@ pub enum CheckState {
     Verified,
     /// Not checked yet, or the check failed to run.
     Unverified,
+    /// A probe found something that needs the user's attention (e.g. an IP leak).
+    Attention,
     /// Cannot be enforced or measured on this platform/scope.
     Unsupported,
     /// Preview data generated without touching the network.

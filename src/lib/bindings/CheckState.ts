@@ -3,4 +3,4 @@
 /**
  * State of a single verification check.
  */
-export type CheckState = "verified" | "unverified" | "unsupported" | "simulated";
+export type CheckState = "verified" | "unverified" | "attention" | "unsupported" | "simulated";

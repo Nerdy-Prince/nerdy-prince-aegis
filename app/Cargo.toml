@@ -1,0 +1,21 @@
+[package]
+name = "aegis-app"
+description = "Nerdy Prince Aegis — lightweight pure-Rust desktop shell (egui)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nerdy-prince-aegis"
+path = "src/main.rs"
+
+[dependencies]
+aegis-core = { path = "../crates/aegis-core" }
+eframe = { version = "=0.29.1", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+egui = "=0.29.1"
+ureq = { version = "2", features = ["socks-proxy"] }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

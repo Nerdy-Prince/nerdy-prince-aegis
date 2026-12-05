@@ -1,6 +1,6 @@
 name: release
 
-# Three separate desktop builds: Windows, Linux, macOS. Publishing is explicit.
+# Builds the pure-Rust Aegis shell for all three platforms and publishes a release.
 on:
   push:
     tags: ["v*"]
@@ -10,91 +10,80 @@ permissions:
   contents: write
 
 jobs:
-  bundle:
-    name: bundle (${{ matrix.label }})
+  build:
+    name: ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
             label: linux
-            args: ""
           - os: windows-latest
             label: windows
-            args: ""
           - os: macos-latest
             label: macos
-            args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
 
-      - name: macOS universal targets
-        if: matrix.os == 'macos-latest'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Linux system dependencies
+      - name: Linux build dependencies (X11/GL/Wayland)
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev \
+            libxcursor-dev libxrandr-dev libxinerama-dev libgl1-mesa-dev \
+            libwayland-dev libasound2-dev pkg-config
 
-      - run: npm ci
+      - name: Package (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: ./app/packaging/build-linux.sh
 
-      # `secrets` is not allowed in `if`, so expose a plain output here instead.
-      # Never pass an empty APPLE_CERTIFICATE to the bundler: it would try to import it.
-      - name: Detect macOS signing certificate
-        id: cert
-        shell: bash
-        env:
-          APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+      - name: Package (macOS)
+        if: matrix.os == 'macos-latest'
+        run: ./app/packaging/build-macos.sh
+
+      - name: Package (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
         run: |
-          if [ -n "$APPLE_CERT" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
+          cargo build -p aegis-app --release
+          New-Item -ItemType Directory -Force -Path target/appdist | Out-Null
+          Copy-Item target/release/nerdy-prince-aegis.exe target/appdist/
+          Copy-Item app/assets/icon.png target/appdist/
+          Compress-Archive -Path target/appdist/nerdy-prince-aegis.exe, app/assets/icon.png `
+            -DestinationPath target/appdist/nerdy-prince-aegis_windows-x64.zip -Force
 
-      - name: Build bundles (unsigned)
-        if: ${{ matrix.os != 'macos-latest' || steps.cert.outputs.present != 'true' }}
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Upload (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          name: "Nerdy Prince Aegis ${{ github.ref_name }}"
+          body_path: docs/RELEASE_NOTES_v0.2.0.md
+          draft: false
+          files: |
+            target/appdist/*.deb
+            target/appdist/*.tar.gz
 
-      - name: Build bundles (signed macOS)
-        if: ${{ matrix.os == 'macos-latest' && steps.cert.outputs.present == 'true' }}
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Upload (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          name: "Nerdy Prince Aegis ${{ github.ref_name }}"
+          body_path: docs/RELEASE_NOTES_v0.2.0.md
+          draft: false
+          files: target/appdist/*_macos-universal.zip
+
+      - name: Upload (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Nerdy Prince Aegis ${{ github.ref_name }}"
+          body_path: docs/RELEASE_NOTES_v0.2.0.md
+          draft: false
+          files: target/appdist/*_windows-x64.zip

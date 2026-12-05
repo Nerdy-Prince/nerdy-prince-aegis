@@ -14,7 +14,7 @@ use aegis_core::{
     regions::{self, RegionProfile},
     report::{self, LeakReport},
     settings::{self, PermissionState, Settings},
-    status::{ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment},
+    status::{HostInfo, ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment},
     DEMO_BUILD,
 };
 use chrono::{DateTime, Offset, SecondsFormat, Utc};
@@ -259,8 +259,9 @@ impl AppState {
             clock,
             last_verified,
             uptime_seconds: u32::try_from(uptime).unwrap_or(0),
-            permissions: settings::permissions(),
+            permissions: settings::permissions(settings.allow_network),
             features: features::registry(),
+            host: detect_host(),
         })
     }
 
@@ -280,7 +281,7 @@ impl AppState {
 
     /// Permission envelope.
     pub fn permissions(&self) -> Vec<PermissionState> {
-        settings::permissions()
+        settings::permissions(self.settings().map(|s| s.allow_network).unwrap_or(false))
     }
 
     /// Feature card registry.
@@ -294,4 +295,16 @@ fn load_settings(path: &PathBuf) -> Settings {
         return Settings::default();
     };
     serde_json::from_str(&raw).unwrap_or_default()
+}
+
+/// Detect basic host facts (best effort).
+fn detect_host() -> HostInfo {
+    HostInfo {
+        os: std::env::consts::OS.to_owned(),
+        arch: std::env::consts::ARCH.to_owned(),
+        total_memory_mb: 0,
+        cpu_cores: std::thread::available_parallelism()
+            .map(|value| u32::try_from(value.get()).unwrap_or(0))
+            .unwrap_or(0),
+    }
 }

@@ -32,6 +32,26 @@ jobs:
       - name: Bindings are up to date
         run: git diff --exit-code -- src/lib/bindings
 
+  app:
+    name: app (pure Rust · fmt · build)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: X11/GL/Wayland dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libx11-dev \
+            libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libgl1-mesa-dev \
+            libwayland-dev libasound2-dev pkg-config
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Build
+        run: cargo build -p aegis-app --release
+
   supply-chain:
     name: supply chain (cargo-deny)
     runs-on: ubuntu-latest
