@@ -1,0 +1,44 @@
+{
+  "name": "nerdy-prince-aegis",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Nerdy Prince Aegis — local-first identity and tunnel command center.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build",
+    "bindings": "cargo test -p aegis-core export_bindings",
+    "dist:linux": "tauri build --bundles deb,appimage,rpm",
+    "dist:windows": "tauri build --bundles nsis,msi",
+    "dist:macos": "tauri build --bundles app,dmg --target universal-apple-darwin"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.1.0",
+    "@fontsource/jetbrains-mono": "^5.1.0",
+    "@fontsource/poiret-one": "^5.1.0",
+    "@tauri-apps/api": "^2.2.0",
+    "gsap": "^3.12.5",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "^0.170.0",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.170.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.7.2",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}

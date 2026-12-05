@@ -1,0 +1,45 @@
+//! Pure, UI-agnostic domain logic for **Nerdy Prince Aegis**.
+//!
+//! This crate deliberately has no Tauri, filesystem-policy, or platform-specific
+//! dependencies beyond `std`. That keeps the security-relevant logic unit-testable and
+//! lets the shell stay a thin validation adapter.
+//!
+//! Modules:
+//! - [`audit`] — append-only, hash-chained audit journal.
+//! - [`clock`] — DST-aware timezone offset alignment.
+//! - [`error`] — domain error values with user-facing remediation.
+//! - [`features`] — the scaffolded feature registry shown on the dashboard.
+//! - [`regions`] — supported exit-region profiles.
+//! - [`report`] — leak-check report types and the honest demo preview.
+//! - [`settings`] — settings and the locked permission envelope.
+//! - [`status`] — the aggregate system status DTO.
+
+#![deny(missing_docs)]
+
+pub mod audit;
+pub mod clock;
+pub mod error;
+pub mod features;
+pub mod regions;
+pub mod report;
+pub mod settings;
+pub mod status;
+
+pub use audit::{AuditEntry, AuditKind, AuditStore, AuditSummary, NewAuditEvent};
+pub use clock::ClockAlignment;
+pub use error::{CoreError, IpcErrorBody};
+pub use features::{FeatureCard, FeatureScope, FeatureState};
+pub use regions::{RegionProfile, DEFAULT_REGION};
+pub use report::{CheckState, LeakCheck, LeakReport, Verdict};
+pub use settings::{PermissionState, RiskLevel, Settings};
+pub use status::{ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment};
+
+/// Display name shown in diagnostics and exported reports.
+pub const APP_NAME: &str = "Nerdy Prince Aegis";
+
+/// Version of the domain contract; the shell reports the same workspace version.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The demo build never performs live network checks. This is surfaced in the UI so a
+/// simulated result can never be mistaken for a verified one.
+pub const DEMO_BUILD: bool = true;

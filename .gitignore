@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+target/
+src-tauri/target/
+
+# Build output
+dist/
+*.local
+
+# Tauri generated
+src-tauri/gen/schemas/
+
+# Logs / OS noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Local env
+.env
+.env.*
+!.env.example
+
+# Editor
+.idea/
+.vscode/*
+!.vscode/extensions.json
