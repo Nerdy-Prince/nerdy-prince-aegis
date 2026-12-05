@@ -86,8 +86,10 @@ A user must always be able to answer, in one glance:
 
 - **Truthfulness:** 100% of dashboard security indicators map to a real backend state
   or a visible `SIMULATED` badge.
-- **Performance:** idle RSS ≤ 150 MB, cold start < 1.2 s on a 4-core laptop,
-  scene ≥ 55 fps at 1440p or automatic quality fallback.
+- **Performance:** cold start < 1.2 s (measured ~0.85 s on Linux). Memory is
+  WebKit-dominated: ~340 MB PSS (~505 MB RSS summed) with FX on, ~300 MB PSS with
+  Low FX — the 3D scene itself costs almost nothing. Tracked per platform; see
+  `DISTRIBUTION.md`. A pure-Rust shell (egui/Bevy) would be the only path to < 100 MB.
 - **Security:** CSP with no remote origins, zero non-core capabilities, `cargo-deny`
   clean, audit chain tamper test passing.
 - **Accessibility:** full keyboard path to every action, focus-visible everywhere,

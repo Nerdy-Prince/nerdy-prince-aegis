@@ -83,7 +83,6 @@
   height: 60vh;
   transform: translateX(-50%);
   background: radial-gradient(ellipse at center, rgba(224, 18, 43, 0.14), transparent 68%);
-  filter: blur(30px);
   animation: pulse-soft 9s ease-in-out infinite;
 }
 
@@ -381,8 +380,6 @@ html[data-fx="low"] .backdrop__glow {
   padding: 12px 0 10px;
   border-right: 1px solid var(--line);
   background: linear-gradient(180deg, rgba(9, 7, 14, 0.9), rgba(7, 6, 10, 0.62));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
 }
 
 .rail::after {
@@ -541,8 +538,6 @@ html[data-fx="low"] .backdrop__glow {
   height: var(--tape-h);
   border-top: 1px solid var(--line);
   background: linear-gradient(180deg, rgba(9, 7, 14, 0.92), rgba(6, 5, 9, 0.98));
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
 }
 
 .tape::before {

@@ -20,6 +20,7 @@ export interface UiState {
   lowFx: boolean;
   sound: boolean;
   tickerPaused: boolean;
+  idle: boolean;
   featureId: string | null;
   aboutOpen: boolean;
   introDone: boolean;
@@ -30,6 +31,7 @@ export interface UiState {
   setLowFx: (low: boolean) => void;
   toggleSound: () => void;
   setTickerPaused: (paused: boolean) => void;
+  setIdle: (idle: boolean) => void;
   openFeature: (id: string) => void;
   openAbout: () => void;
   closeModal: () => void;
@@ -42,6 +44,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   lowFx: readLowFx(),
   sound: readSound(),
   tickerPaused: false,
+  idle: false,
   featureId: null,
   aboutOpen: false,
   introDone: false,
@@ -69,6 +72,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   setTickerPaused: (paused) => set({ tickerPaused: paused }),
+  setIdle: (idle) => {
+    if (get().idle !== idle) set({ idle });
+  },
   openFeature: (id) => set({ featureId: id, aboutOpen: false }),
   openAbout: () => set({ aboutOpen: true, featureId: null }),
   closeModal: () => set({ featureId: null, aboutOpen: false }),

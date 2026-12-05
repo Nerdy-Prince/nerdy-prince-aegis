@@ -55,6 +55,7 @@ jobs:
       # Never pass an empty APPLE_CERTIFICATE to the bundler: it would try to import it.
       - name: Detect macOS signing certificate
         id: cert
+        shell: bash
         env:
           APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE }}
         run: |

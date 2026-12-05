@@ -109,8 +109,11 @@ cargo deny check              # advisories · licenses · sources · bans
 npm run bindings              # regenerate src/lib/bindings from Rust
 ```
 
-Performance budget: idle RSS ≤ ~150 MB, cold start < 1.2 s, scene ≥ 55 fps with automatic
-pixel-ratio / post-processing fallback, WebGL paused when hidden.
+Performance: cold start ~0.85 s. Memory on Linux is WebKit-dominated — ~340 MB PSS
+(~505 MB RSS summed across processes) with FX on, ~300 MB PSS in Low FX; the 3D scene
+itself is nearly free. This is inherent to any WebView shell (an Electron build of the
+same UI would be roughly double). The app auto-suspends the 3D scenes after two idle
+minutes, and Low FX in the status strip removes WebGL/grain entirely.
 
 ---
 

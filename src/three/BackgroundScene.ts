@@ -51,7 +51,7 @@ export function createBackgroundScene(canvas: HTMLCanvasElement, onReady: () => 
   renderer.toneMappingExposure = 1.08;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-  const maxDpr = Math.min(window.devicePixelRatio || 1, 1.75);
+  const maxDpr = Math.min(window.devicePixelRatio || 1, 1.25);
   let pixelRatio = maxDpr;
 
   const scene = new THREE.Scene();
@@ -113,7 +113,7 @@ export function createBackgroundScene(canvas: HTMLCanvasElement, onReady: () => 
     [4, 5], [5, 6], [6, 7], [7, 4],
     [0, 4], [1, 5], [2, 6], [3, 7],
   ];
-  for (let x = -30; x <= 30; x += 2.2) {
+  for (let x = -30; x <= 30; x += 2.8) {
     const jitter = x + (random() - 0.5) * 1.1;
     const depth = -15 - random() * 11;
     const width = 0.7 + random() * 1.7;
@@ -148,7 +148,7 @@ export function createBackgroundScene(canvas: HTMLCanvasElement, onReady: () => 
   disposables.push(skylineGeometry, skylineMaterial);
 
   // --- Dust -----------------------------------------------------------------
-  const dustCount = 640;
+  const dustCount = 380;
   const dustPositions = new Float32Array(dustCount * 3);
   const dustSpeeds = new Float32Array(dustCount);
   for (let index = 0; index < dustCount; index += 1) {

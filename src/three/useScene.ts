@@ -15,7 +15,8 @@ type SceneFactory = (canvas: HTMLCanvasElement, onReady: () => void) => SceneHan
  */
 function useLazyScene(factory: () => Promise<{ create: SceneFactory }>) {
   const lowFx = useUiStore((state) => state.lowFx);
-  const enabled = effectsEnabled(lowFx);
+  const idle = useUiStore((state) => state.idle);
+  const enabled = effectsEnabled(lowFx) && !idle;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(false);
 

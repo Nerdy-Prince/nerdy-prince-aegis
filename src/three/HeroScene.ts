@@ -8,11 +8,11 @@ interface Handle {
 
 /** Procedural 1930s broadcast microphone with neon rim lighting and a soft idle float. */
 export function createHeroScene(canvas: HTMLCanvasElement, onReady: () => void): Handle {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: "high-performance" });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
@@ -165,6 +165,7 @@ export function createHeroScene(canvas: HTMLCanvasElement, onReady: () => void):
   let elapsed = 0;
   let last = performance.now();
   let running = true;
+  let onScreen = true;
   let pointerX = 0;
   let pointerY = 0;
 
@@ -182,13 +183,18 @@ export function createHeroScene(canvas: HTMLCanvasElement, onReady: () => void):
     pointerY = (event.clientY / window.innerHeight) * 2 - 1;
   };
 
-  const onVisibility = () => {
-    running = !document.hidden;
-    if (running) {
+  const setRunning = () => {
+    const next = !document.hidden && onScreen;
+    if (next && !running) {
+      running = true;
       last = performance.now();
       frame = requestAnimationFrame(tick);
+      return;
     }
+    running = next;
   };
+
+  const onVisibility = () => setRunning();
 
   const tick = (now: number) => {
     if (!running) return;
@@ -218,6 +224,14 @@ export function createHeroScene(canvas: HTMLCanvasElement, onReady: () => void):
   document.addEventListener("visibilitychange", onVisibility);
   const observer = new ResizeObserver(resize);
   if (canvas.parentElement) observer.observe(canvas.parentElement);
+  const inView = new IntersectionObserver(
+    (entries) => {
+      onScreen = entries[0]?.isIntersecting ?? true;
+      setRunning();
+    },
+    { threshold: 0 },
+  );
+  inView.observe(canvas);
   onReady();
   frame = requestAnimationFrame(tick);
 
@@ -229,6 +243,7 @@ export function createHeroScene(canvas: HTMLCanvasElement, onReady: () => void):
       window.removeEventListener("pointermove", onPointer);
       document.removeEventListener("visibilitychange", onVisibility);
       observer.disconnect();
+      inView.disconnect();
       for (const item of disposables) item.dispose();
       renderer.dispose();
     },

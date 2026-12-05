@@ -10,6 +10,7 @@ import { NavRail } from "./components/NavRail";
 import { StatusStrip } from "./components/StatusStrip";
 import { ToastHost } from "./components/ToastHost";
 import { applyMotion, pulseGlitch, startParallax } from "./lib/fx";
+import { watchIdle } from "./lib/idle";
 import { glitchStage, revealStage } from "./lib/motion";
 import { useAegisStore } from "./store/useAegisStore";
 import { useUiStore } from "./store/useUiStore";
@@ -133,6 +134,11 @@ export default function App() {
     return () => query.removeEventListener("change", handler);
   }, []);
 
+  // Suspend the 3D scenes after two idle minutes; wake on the next interaction.
+  useEffect(() => {
+    return watchIdle(120_000, (idle) => useUiStore.getState().setIdle(idle));
+  }, []);
+
   useEffect(() => {
     pulseGlitch();
     const root = document.getElementById("main-stage");
@@ -154,10 +160,7 @@ export default function App() {
         <div className="backdrop__fade" />
       </div>
 
-      <div className="fx-layer fx-layer--scanlines" aria-hidden="true" />
-      <div className="fx-layer fx-layer--grain" aria-hidden="true" />
-      <div className="fx-layer fx-layer--tint" aria-hidden="true" />
-      <div className="fx-layer fx-layer--vignette" aria-hidden="true" />
+      <div className="fx-layer fx-layer--atmos" aria-hidden="true" />
 
       <a className="skip-link" href="#main-stage">
         Skip to main content
