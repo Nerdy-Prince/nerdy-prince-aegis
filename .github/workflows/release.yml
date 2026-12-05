@@ -51,16 +51,30 @@ jobs:
 
       - run: npm ci
 
-      # Copy the app's public key into the updater config before enabling signed updates.
-      # Signing/notarization identities are provided through repository secrets.
-      - name: Build bundles
+      # Unsigned build: every OS, plus macOS when no Developer ID certificate exists.
+      # Never pass an empty APPLE_CERTIFICATE — Tauri would try to import it and fail.
+      - name: Build bundles (unsigned)
+        if: ${{ matrix.os != 'macos-latest' || secrets.APPLE_CERTIFICATE == '' }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Windows: certificate thumbprint + timestamp URL.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS: import a Developer ID certificate and notarize.
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Nerdy Prince Aegis ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      # Signed + notarized macOS build, only when a certificate is configured.
+      - name: Build bundles (signed macOS)
+        if: ${{ matrix.os == 'macos-latest' && secrets.APPLE_CERTIFICATE != '' }}
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
