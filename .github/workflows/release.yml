@@ -51,10 +51,21 @@ jobs:
 
       - run: npm ci
 
-      # Unsigned build: every OS, plus macOS when no Developer ID certificate exists.
-      # Never pass an empty APPLE_CERTIFICATE — Tauri would try to import it and fail.
+      # `secrets` is not allowed in `if`, so expose a plain output here instead.
+      # Never pass an empty APPLE_CERTIFICATE to the bundler: it would try to import it.
+      - name: Detect macOS signing certificate
+        id: cert
+        env:
+          APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          if [ -n "$APPLE_CERT" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build bundles (unsigned)
-        if: ${{ matrix.os != 'macos-latest' || secrets.APPLE_CERTIFICATE == '' }}
+        if: ${{ matrix.os != 'macos-latest' || steps.cert.outputs.present != 'true' }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,9 +78,8 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-      # Signed + notarized macOS build, only when a certificate is configured.
       - name: Build bundles (signed macOS)
-        if: ${{ matrix.os == 'macos-latest' && secrets.APPLE_CERTIFICATE != '' }}
+        if: ${{ matrix.os == 'macos-latest' && steps.cert.outputs.present == 'true' }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
