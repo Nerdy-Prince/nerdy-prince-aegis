@@ -42,11 +42,11 @@ jobs:
 
       - name: Package (Linux)
         if: matrix.os == 'ubuntu-22.04'
-        run: ./app/packaging/build-linux.sh
+        run: bash ./app/packaging/build-linux.sh
 
       - name: Package (macOS)
         if: matrix.os == 'macos-latest'
-        run: ./app/packaging/build-macos.sh
+        run: bash ./app/packaging/build-macos.sh
 
       - name: Package (Windows)
         if: matrix.os == 'windows-latest'
