@@ -158,7 +158,15 @@ export const useAegisStore = create<AegisState>((set, get) => ({
     const sound = useUiStore.getState().sound;
     set({ busy: "region", error: null });
     try {
-      const settings = await ipc.updateSettings({ targetRegion: code });
+      const current = get().settings;
+      if (!current) {
+        set({
+          busy: null,
+          error: { message: "Settings are still loading.", remediation: "Try again in a moment." },
+        });
+        return;
+      }
+      const settings = await ipc.updateSettings({ ...current, targetRegion: code });
       const [status, audit] = await Promise.all([ipc.getSystemStatus(), ipc.getAuditLog(60)]);
       set({ settings, status, audit, busy: null });
       playTune(sound);

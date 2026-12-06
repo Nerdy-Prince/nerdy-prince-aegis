@@ -33,7 +33,23 @@ const REGION_SEED: ReadonlyArray<Omit<RegionProfile, "utcOffsetMinutes"> & { off
 
 const startedAt = Date.now();
 
-let settings: Settings = { targetRegion: "nl" };
+let settings: Settings = {
+  targetRegion: "nl",
+  allowNetwork: false,
+  proxy: {
+    label: "Local proxy",
+    kind: "socks5",
+    host: "127.0.0.1",
+    port: 1080,
+    username: null,
+    password: null,
+    bypassLocal: true,
+  },
+  ipEchoUrl: "https://api.ipify.org?format=json",
+  ipv6EchoUrl: "https://api64.ipify.org?format=json",
+  dnsEchoUrl: "https://edns.ip-api.com/json",
+  ntpServer: "pool.ntp.org",
+};
 let armed = false;
 let shieldSince: string | null = null;
 const entries: AuditEntry[] = [];
@@ -128,6 +144,7 @@ function status(): SystemStatus {
     },
     lastVerified: { at: new Date().toISOString(), label: "preview" },
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+    host: { os: "preview", arch: "web", totalMemoryMb: 0, cpuCores: 0 },
     permissions: [
       {
         id: "local_only",

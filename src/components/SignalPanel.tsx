@@ -9,6 +9,7 @@ import { Panel } from "./Panel";
 const STATE_META: Record<CheckState, { tone: BadgeTone; label: string }> = {
   verified: { tone: "ok", label: "Verified" },
   unverified: { tone: "warn", label: "Unverified" },
+  attention: { tone: "alert", label: "Needs attention" },
   unsupported: { tone: "muted", label: "Unsupported" },
   simulated: { tone: "info", label: "Simulated" },
 };
