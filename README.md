@@ -18,13 +18,14 @@ verifiable and every action auditable.
 HUD. Red is identity and energy, brass is authority and craft, **cyan is confirmed safety
 only**. The tone is theatrical, never mocking.
 
-> **Status (v0.4.1):** the shell is a **pure‑Rust egui app** (no web
+> **Status (v0.5.0):** the shell is a **pure‑Rust egui app** (no web
 > engine): ~85 MB RSS idle instead of ~300 MB, and it performs **real** reachability and
-> IP‑leak probes. The design is **purple cyberpunk glass**. `v0.4.1` is a patch release:
-> it **fixes the small-window layout bug** shipped in `v0.4.0`/`v0.3.0` (two-column screens,
-> top strip and the navigation footer used to overlap when the window was made small).
-> The previous Tauri/WebKit shell remains in `src-tauri/` as a legacy reference. Features
-> 1–3 are on the roadmap behind a documented contract; nothing is claimed safe by default.
+> IP‑leak probes. The design is **purple cyberpunk glass**. `v0.5.0` adds a **path posture**
+> classifier (tunnelled / leaking / partial), a **DNS‑leak decision**, a locale readout, an
+> **auto‑guard** that reacts to the live path and does nothing when there is nothing to fix,
+> and a pure, reviewable **tunnel planner**. It still does **not** tunnel every app and no
+> kill switch is enforced yet — see `docs/TUNNEL_ARCHITECTURE.md`. The previous Tauri/WebKit
+> shell remains in `src-tauri/` as a legacy reference. Nothing is claimed safe by default.
 
 ## Two shells
 

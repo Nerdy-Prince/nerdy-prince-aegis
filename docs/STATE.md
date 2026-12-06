@@ -9,7 +9,7 @@ Keep this file current. Everything needed to continue the project lives here or 
   X `Nerdy_Prince1`.
 - **Repo (public):** `github.com/Nerdy-Prince/nerdy-prince-aegis`
 - **Workspace path:** `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-- **Version:** workspace `0.4.1` (tag `v0.4.1`).
+- **Version:** workspace `0.5.0` (tag `v0.5.0`).
 - **Design:** purple cyberpunk **glass** (no vintage/radio symbols). Identity = violet
   `#a970ff` + magenta; **cyan `#2ae8ff` = confirmed safety only**; amber = warning;
   red = danger. Monospace "telegraph" telemetry. Fonts: Rajdhani + Space Mono (bundled).
@@ -22,7 +22,7 @@ Keep this file current. Everything needed to continue the project lives here or 
 | `crates/aegis-core/` | Domain: audit chain, clock, regions, countries, report, settings, **proxy**, **posture**, status | pure Rust, 58 tests | — |
 | `src-tauri/` | **Legacy** Tauri/WebKit shell (kept for reference) | Tauri 2 | ~300 MB |
 
-## Unreleased (post v0.4.1) — path posture & auto-guard
+## Shipped in v0.5.0 — path posture, auto-guard, DNS leak, tunnel planner
 
 - **Core `posture` module:** `TunnelState` (`direct`/`leaking`/`partial`/`contained`/`unknown`)
   + `assess(&PostureSignals)` classifies the live path from measured signals (proxy set?,
@@ -43,7 +43,6 @@ Keep this file current. Everything needed to continue the project lives here or 
   learned from Arman VPN (privileged helper + `sing-tun`/gVisor + fail-closed kill switch) and
   the Linux per-app patterns (netns+veth; cgroup v2 + nftables + fwmark), the GPL-vs-MIT
   licensing note, and the nationality-surface checklist. **Tunnelling all apps is NOT built.**
-- Working tree is **committed locally, not pushed**; no release cut yet.
 
 ## Build / run / verify
 
@@ -90,9 +89,9 @@ libxinerama-dev libgl1-mesa-dev libwayland-dev libasound2-dev pkg-config`.
 - Linux release: **85 MB RSS idle**, 11 MB binary, fast cold start.
 - `--selftest` really detects: direct IP `63.245.219.71`, an **IPv6 leak**
   (`2a00:8c40:…`), and a **+150 min timezone mismatch** (system UTC+03:30 vs Amsterdam).
-- Release `v0.4.1` (public) assets: `…_amd64.deb`, `…_linux-x86_64.tar.gz`,
-  `…_windows-x64.zip`, `…_macos-universal.zip` (supersedes `v0.4.0`, whose small-window
-  layout was broken).
+- Release `v0.5.0` (public) assets: `…_amd64.deb`, `…_linux-x86_64.tar.gz`,
+  `…_windows-x64.zip`, `…_macos-universal.zip` (supersedes `v0.4.1`; `v0.4.0` had a
+  small-window layout bug).
 - CI: `.github/workflows/ci.yml` (domain · supply-chain · ui · shell · **app**) and
   `release.yml` (3‑OS matrix → softprops release with `docs/RELEASE_NOTES_v0.4.1.md`).
   Packaging scripts must be invoked via `bash …` (exec bit is not reliable on macOS).
