@@ -64,7 +64,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES_v0.2.0.md
+          body_path: docs/RELEASE_NOTES_v0.3.0.md
           draft: false
           files: |
             target/appdist/*.deb
@@ -75,7 +75,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES_v0.2.0.md
+          body_path: docs/RELEASE_NOTES_v0.3.0.md
           draft: false
           files: target/appdist/*_macos-universal.zip
 
@@ -84,6 +84,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES_v0.2.0.md
+          body_path: docs/RELEASE_NOTES_v0.3.0.md
           draft: false
           files: target/appdist/*_windows-x64.zip

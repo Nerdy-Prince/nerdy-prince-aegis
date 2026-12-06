@@ -14,8 +14,6 @@ use eframe::egui::{
 pub const BG0: Color32 = Color32::from_rgb(0x05, 0x03, 0x0b);
 /// Panel background.
 pub const BG1: Color32 = Color32::from_rgb(0x0b, 0x06, 0x18);
-/// Raised surface.
-pub const BG2: Color32 = Color32::from_rgb(0x13, 0x0a, 0x26);
 /// Identity colour (neon violet).
 pub const VIOLET: Color32 = Color32::from_rgb(0xa9, 0x70, 0xff);
 /// Bright violet for headings/links.
@@ -149,37 +147,37 @@ pub fn install(ctx: &egui::Context) {
     v.override_text_color = Some(TEXT);
     v.hyperlink_color = VIOLET_HI;
     v.selection.bg_fill = glass(70);
-    v.selection.stroke = Stroke::new(1.0, VIOLET_HI);
-    v.window_stroke = Stroke::new(1.0, line());
+    v.selection.stroke = Stroke::new(1.0_f32, VIOLET_HI);
+    v.window_stroke = Stroke::new(1.0_f32, line());
     v.window_rounding = Rounding::same(12.0);
     v.window_shadow = egui::epaint::Shadow::NONE;
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = glass(12);
-    w.noninteractive.bg_stroke = Stroke::new(1.0, line());
-    w.noninteractive.fg_stroke = Stroke::new(1.0, text_dim());
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, line());
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_dim());
     w.noninteractive.rounding = Rounding::same(10.0);
 
     w.inactive.bg_fill = glass(16);
     w.inactive.weak_bg_fill = glass(10);
-    w.inactive.bg_stroke = Stroke::new(1.0, line());
-    w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, line());
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.inactive.rounding = Rounding::same(10.0);
 
     w.hovered.bg_fill = glass(34);
     w.hovered.weak_bg_fill = glass(26);
-    w.hovered.bg_stroke = Stroke::new(1.0, line_strong());
-    w.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, line_strong());
+    w.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.hovered.rounding = Rounding::same(10.0);
 
     w.active.bg_fill = glass(58);
     w.active.weak_bg_fill = glass(46);
-    w.active.bg_stroke = Stroke::new(1.0, VIOLET_HI);
-    w.active.fg_stroke = Stroke::new(1.0, TEXT);
+    w.active.bg_stroke = Stroke::new(1.0_f32, VIOLET_HI);
+    w.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.active.rounding = Rounding::same(10.0);
 
     w.open.bg_fill = glass(18);
-    w.open.bg_stroke = Stroke::new(1.0, line());
+    w.open.bg_stroke = Stroke::new(1.0_f32, line());
     w.open.rounding = Rounding::same(10.0);
 
     style.spacing.item_spacing = egui::vec2(10.0, 10.0);
@@ -203,7 +201,7 @@ pub fn glow(
         let grow = index as f32 * 1.7;
         let alpha = ((color.a() as f32) * 0.10 / index as f32).round() as u8;
         let tint = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha.max(6));
-        painter.rect_stroke(rect.expand(grow), rounding, Stroke::new(1.0, tint));
+        painter.rect_stroke(rect.expand(grow), rounding, Stroke::new(1.0_f32, tint));
     }
 }
 

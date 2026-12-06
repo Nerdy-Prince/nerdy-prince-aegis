@@ -93,9 +93,10 @@ pub fn registry() -> Vec<FeatureCard> {
             id: "app-tunnel".to_owned(),
             index: "03".to_owned(),
             title: "Application Tunnel".to_owned(),
-            summary: "Give a single app its own path and profile, then verify it in isolation."
-                .to_owned(),
-            state: FeatureState::Scaffolded,
+            summary:
+                "Launch an app and its whole process family through your proxy, then verify it."
+                    .to_owned(),
+            state: FeatureState::Preview,
             scope: FeatureScope::Application,
             platforms: vec!["Windows".to_owned(), "Linux".to_owned(), "macOS".to_owned()],
             command: "app_scope_apply".to_owned(),
@@ -112,8 +113,12 @@ mod tests {
     fn registry_ids_are_unique_and_complete() {
         let cards = registry();
         assert_eq!(cards.len(), 3);
+        // The application scope is implemented (preview); the others are planned.
+        let app = cards.iter().find(|card| card.id == "app-tunnel").unwrap();
+        assert_eq!(app.state, FeatureState::Preview);
         assert!(cards
             .iter()
+            .filter(|card| card.id != "app-tunnel")
             .all(|card| card.state == FeatureState::Scaffolded));
         let mut ids: Vec<_> = cards.iter().map(|card| card.id.as_str()).collect();
         ids.sort_unstable();

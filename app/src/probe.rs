@@ -286,12 +286,12 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
 
     let egress_state = match (&direct, &proxied) {
         (_, Err(_error)) => {
-            checks.last_mut().map(|c| {
+            if let Some(c) = checks.last_mut() {
                 c.detail = format!(
                     "Direct probe: {}",
                     direct.as_ref().err().map(String::as_str).unwrap_or("ok")
-                )
-            });
+                );
+            }
             CheckState::Unverified
         }
         (Ok(direct_ip), Ok(proxied_ip)) => {

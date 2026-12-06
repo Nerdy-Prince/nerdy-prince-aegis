@@ -1,7 +1,7 @@
 //! Application state: settings, audit journal, background jobs and the shell layout.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -16,12 +16,14 @@ use crate::widgets::{HoldState, Tone};
 use crate::{paint, probe, system, theme, widgets};
 
 /// Top-level screens.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     /// Command center.
     Command,
     /// Tunnel / proxy.
     Tunnel,
+    /// Per-application scopes.
+    Apps,
     /// Clock & identity.
     Identity,
     /// Leak proof.
@@ -34,9 +36,10 @@ pub enum Screen {
 
 impl Screen {
     /// Navigation entries: (screen, label, glyph).
-    pub const ALL: [(Screen, &'static str, &'static str); 6] = [
+    pub const ALL: [(Screen, &'static str, &'static str); 7] = [
         (Screen::Command, "Command", "[>]"),
         (Screen::Tunnel, "Tunnel", "[=]"),
+        (Screen::Apps, "Apps", "[&]"),
         (Screen::Identity, "Identity", "[@]"),
         (Screen::Proof, "Proof", "[#]"),
         (Screen::Audit, "Audit", "[~]"),
@@ -86,6 +89,8 @@ pub struct Toast {
     pub text: String,
     /// Tone.
     pub tone: Tone,
+    /// When it appeared (for the timer bar and slide-in).
+    pub born: Instant,
     /// Expiry.
     pub until: Instant,
 }
@@ -98,6 +103,23 @@ pub enum Msg {
     Leak(Box<Result<aegis_core::LeakReport, String>>),
     /// System proxy apply/revert result.
     System(Result<String, String>),
+    /// Process-family scan result.
+    Families(Vec<crate::procscan::Family>),
+    /// App launched with a proxy environment.
+    Launched(Result<LaunchedApp, String>),
+}
+
+/// A process-family launched through Aegis with the proxy environment applied.
+#[derive(Clone)]
+pub struct LaunchedApp {
+    /// Process id we spawned.
+    pub pid: u32,
+    /// Display name.
+    pub name: String,
+    /// When it was launched.
+    pub at: Instant,
+    /// Proxy it was pointed at.
+    pub proxy: String,
 }
 
 /// The application.
@@ -120,12 +142,18 @@ pub struct AegisApp {
     pub latency: VecDeque<f32>,
     /// What is currently running.
     pub busy: Option<String>,
+    /// When the current job started (for the live elapsed timer).
+    pub busy_since: Option<Instant>,
     /// Toast queue (newest last).
     pub toasts: Vec<Toast>,
     /// Runtime log lines (newest first).
     pub events: Vec<(String, String)>,
     /// Shell animations enabled.
     pub animated: bool,
+    /// Last time the screen changed (drives the transition sweep).
+    pub screen_switch_at: f64,
+    /// Last screen, to detect switches.
+    pub last_screen: Screen,
     /// Command palette open.
     pub palette_open: bool,
     /// Palette query.
@@ -150,10 +178,18 @@ pub struct AegisApp {
     pub edit_user: String,
     /// Editable password.
     pub edit_pass: String,
+    /// Editable custom executable path for app scopes.
+    pub edit_app_path: String,
+    /// Editable custom arguments for app scopes.
+    pub edit_app_args: String,
+    /// Detected process families.
+    pub families: Vec<crate::procscan::Family>,
+    /// When families were last scanned.
+    pub families_scanned_at: Option<Instant>,
+    /// Families launched through Aegis.
+    pub launched: Vec<LaunchedApp>,
     /// Whether a proxy is currently applied to the OS.
     pub system_proxy_applied: bool,
-    /// Last measured clock drift in ms.
-    pub clock_drift_ms: Option<f64>,
     sender: Sender<Msg>,
     receiver: Receiver<Msg>,
 }
@@ -161,8 +197,12 @@ pub struct AegisApp {
 impl AegisApp {
     /// Build the app.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::install(&cc.egui_ctx);
-        let data_dir = default_data_dir();
+        Self::build(&cc.egui_ctx, default_data_dir())
+    }
+
+    /// Build the app against a context and a data directory (used by tests too).
+    pub fn build(ctx: &egui::Context, data_dir: PathBuf) -> Self {
+        theme::install(ctx);
         let _ = std::fs::create_dir_all(&data_dir);
         let settings = load_settings(&data_dir);
         let audit = AuditStore::open(data_dir.join("audit.jsonl")).unwrap_or_else(|_| {
@@ -171,6 +211,7 @@ impl AegisApp {
         let (sender, receiver) = channel();
         let screen = match std::env::var("AEGIS_SCREEN").ok().as_deref() {
             Some("tunnel") => Screen::Tunnel,
+            Some("apps") => Screen::Apps,
             Some("identity") => Screen::Identity,
             Some("proof") => Screen::Proof,
             Some("audit") => Screen::Audit,
@@ -184,6 +225,8 @@ impl AegisApp {
             edit_port: settings.proxy.port.to_string(),
             edit_user: settings.proxy.username.clone().unwrap_or_default(),
             edit_pass: settings.proxy.password.clone().unwrap_or_default(),
+            edit_app_path: String::new(),
+            edit_app_args: String::new(),
             settings,
             started: Instant::now(),
             audit,
@@ -192,9 +235,12 @@ impl AegisApp {
             reach: None,
             latency: VecDeque::new(),
             busy: None,
+            busy_since: None,
             toasts: Vec::new(),
             events: Vec::new(),
             animated: true,
+            screen_switch_at: 0.0,
+            last_screen: screen,
             palette_open: false,
             palette_query: String::new(),
             palette_index: 0,
@@ -203,8 +249,10 @@ impl AegisApp {
             hold_revert: HoldState::default(),
             hold_grant: HoldState::default(),
             hold_leak: HoldState::default(),
+            families: Vec::new(),
+            families_scanned_at: None,
+            launched: Vec::new(),
             system_proxy_applied: false,
-            clock_drift_ms: None,
             sender,
             receiver,
         };
@@ -266,11 +314,16 @@ impl AegisApp {
 
     /// Show a toast.
     pub fn toast(&mut self, text: impl Into<String>, tone: Tone) {
+        let now = Instant::now();
         self.toasts.push(Toast {
             text: text.into(),
             tone,
-            until: Instant::now() + Duration::from_secs(7),
+            born: now,
+            until: now + Duration::from_secs(7),
         });
+        if self.toasts.len() > 5 {
+            self.toasts.remove(0);
+        }
     }
 
     /// Append an audit entry and mirror it to the log.
@@ -336,10 +389,38 @@ impl AegisApp {
             return;
         }
         self.busy = Some(label.to_owned());
+        self.busy_since = Some(Instant::now());
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let _ = sender.send(job());
         });
+    }
+
+    /// Explain why an action is gated. Registered in the log and shown as a toast.
+    pub fn blocked(&mut self, reason: &str, door: Screen) {
+        self.toast(reason, Tone::Warn);
+        self.log(format!("[blocked] {reason}"));
+        if door != self.screen {
+            self.goto(door);
+        }
+    }
+
+    /// Switch screens, arming the transition sweep.
+    pub fn goto(&mut self, screen: Screen) {
+        if self.screen != screen {
+            self.screen = screen;
+            self.screen_switch_at = self.started.elapsed().as_secs_f64();
+        }
+    }
+
+    /// Elapsed seconds and label of the running job, if any.
+    pub fn busy_elapsed(&self) -> Option<(String, f64)> {
+        let label = self.busy.clone()?;
+        let elapsed = self
+            .busy_since
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        Some((label, elapsed))
     }
 
     /// Test proxy reachability.
@@ -350,7 +431,7 @@ impl AegisApp {
             return;
         }
         if !self.settings.allow_network {
-            self.toast("Grant network egress in Doors first.", Tone::Warn);
+            self.blocked("Grant network egress in Doors first.", Screen::Doors);
             return;
         }
         self.log(format!("Probing {} …", profile.uri()));
@@ -360,7 +441,7 @@ impl AegisApp {
     /// Run the full leak scan.
     pub fn start_leak(&mut self) {
         if !self.settings.allow_network {
-            self.toast("Grant network egress in Doors first.", Tone::Warn);
+            self.blocked("Grant network egress in Doors first.", Screen::Doors);
             return;
         }
         let settings = self.settings.clone();
@@ -392,7 +473,65 @@ impl AegisApp {
 
     /// Revert the OS proxy.
     pub fn start_revert(&mut self) {
+        self.log("Reverting OS proxy…");
         self.spawn("revert", move || Msg::System(system::revert_system_proxy()));
+    }
+
+    /// Scan host processes and group them into application families.
+    pub fn start_scan_families(&mut self) {
+        if !crate::procscan::supported() {
+            self.toast(crate::procscan::supported_note(), Tone::Warn);
+            return;
+        }
+        self.log("Scanning process families…");
+        self.spawn("procscan", || {
+            Msg::Families(crate::procscan::scan_families())
+        });
+    }
+
+    /// Launch an executable (and, by inheritance, its whole family) through the proxy.
+    pub fn start_launch_app(&mut self, exe: String, label: String) {
+        let profile = self.sync_proxy();
+        if let Err(error) = profile.validated() {
+            self.toast(error.to_string(), Tone::Alert);
+            self.goto(Screen::Tunnel);
+            return;
+        }
+        let args: Vec<String> = self
+            .edit_app_args
+            .split_whitespace()
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.log(format!("Launching {label} through {} …", profile.uri()));
+        self.audit_event(
+            AuditKind::SettingsUpdated,
+            AuditSeverity::Notice,
+            AuditActor::User,
+            "Application scope launched.",
+            Some(format!("{label} via {}", profile.uri())),
+            false,
+        );
+        let name = label.clone();
+        let proxy = profile.uri();
+        self.spawn("launch", move || {
+            Msg::Launched(
+                system::launch_with_proxy(&exe, &args, &profile).map(|pid| LaunchedApp {
+                    pid,
+                    name,
+                    at: Instant::now(),
+                    proxy,
+                }),
+            )
+        });
+    }
+
+    /// Release (terminate) a family launched through Aegis.
+    pub fn release_launched(&mut self, pid: u32) {
+        system::kill_tree(pid);
+        self.launched.retain(|app| app.pid != pid);
+        self.log(format!("Released app scope pid {pid}."));
+        self.toast("App scope released.", Tone::Info);
     }
 
     /// Copy the proxy fields into the settings profile.
@@ -439,6 +578,7 @@ impl AegisApp {
                     }
                     self.reach = Some(result);
                     self.busy = None;
+                    self.busy_since = None;
                 }
                 Ok(Msg::Leak(result)) => {
                     match *result {
@@ -467,6 +607,7 @@ impl AegisApp {
                         Err(error) => self.toast(format!("Leak scan failed: {error}"), Tone::Alert),
                     }
                     self.busy = None;
+                    self.busy_since = None;
                 }
                 Ok(Msg::System(result)) => {
                     match result {
@@ -477,6 +618,43 @@ impl AegisApp {
                         Err(error) => self.toast(format!("Operation failed: {error}"), Tone::Alert),
                     }
                     self.busy = None;
+                    self.busy_since = None;
+                }
+                Ok(Msg::Families(families)) => {
+                    let count = families.len();
+                    self.log(format!("Process scan: {count} application families."));
+                    self.toast(format!("Found {count} application families."), Tone::Info);
+                    self.families = families;
+                    self.families_scanned_at = Some(Instant::now());
+                    self.busy = None;
+                    self.busy_since = None;
+                }
+                Ok(Msg::Launched(result)) => {
+                    match result {
+                        Ok(app) => {
+                            self.log(format!(
+                                "Launched {} (pid {}) through {}.",
+                                app.name, app.pid, app.proxy
+                            ));
+                            self.audit_event(
+                                AuditKind::Diagnostics,
+                                AuditSeverity::Verified,
+                                AuditActor::System,
+                                "Application launched with proxy environment.",
+                                Some(format!("{} pid {}", app.name, app.pid)),
+                                false,
+                            );
+                            self.toast(
+                                format!("{} launched with proxy (pid {}).", app.name, app.pid),
+                                Tone::Ok,
+                            );
+                            self.launched.retain(|existing| existing.pid != app.pid);
+                            self.launched.push(app);
+                        }
+                        Err(error) => self.toast(format!("Launch failed: {error}"), Tone::Alert),
+                    }
+                    self.busy = None;
+                    self.busy_since = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
@@ -498,6 +676,7 @@ impl AegisApp {
                     .inner_margin(egui::Margin::symmetric(18.0, 0.0)),
             )
             .show(ctx, |ui| {
+                let strip_rect = ui.max_rect();
                 ui.horizontal_centered(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
@@ -536,14 +715,72 @@ impl AegisApp {
                         ui.add_space(8.0);
                         if ui.selectable_label(!self.animated, " FX ").clicked() {
                             self.animated = !self.animated;
+                            self.toast(
+                                if self.animated {
+                                    "Animations on."
+                                } else {
+                                    "Animations off — CPU near idle."
+                                },
+                                Tone::Info,
+                            );
                         }
-                        ui.label(
-                            egui::RichText::new("Ctrl K")
-                                .font(theme::font("mono", 10.0))
-                                .color(theme::text_faint()),
-                        );
+                        ui.add_space(8.0);
+                        // Live activity read-out — the user always knows what is running.
+                        if let Some((label, elapsed)) = self.busy_elapsed() {
+                            ui.label(
+                                egui::RichText::new(format!("{:.1}s", elapsed))
+                                    .font(theme::mono(12.0))
+                                    .color(theme::VIOLET_HI),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(label.to_uppercase())
+                                    .font(theme::font("mono_bold", 11.0))
+                                    .color(theme::CYAN),
+                            );
+                            ui.add_space(2.0);
+                            widgets::spinner(ui, 18.0, theme::CYAN);
+                        } else {
+                            ui.label(
+                                egui::RichText::new("IDLE")
+                                    .font(theme::font("mono", 10.5))
+                                    .color(theme::text_faint()),
+                            );
+                            ui.add_space(4.0);
+                            ui.painter().circle_filled(
+                                egui::pos2(ui.cursor().left() + 3.0, ui.cursor().center().y),
+                                3.0,
+                                theme::CYAN.linear_multiply(0.7),
+                            );
+                            ui.add_space(12.0);
+                            ui.label(
+                                egui::RichText::new("Ctrl K")
+                                    .font(theme::font("mono", 10.0))
+                                    .color(theme::text_faint()),
+                            );
+                        }
                     });
                 });
+
+                // An always-visible progress rail: sweeping while busy, silent when idle.
+                if self.busy.is_some() {
+                    let rail = egui::Rect::from_min_max(
+                        egui::pos2(strip_rect.left(), strip_rect.bottom() - 2.0),
+                        egui::pos2(strip_rect.right(), strip_rect.bottom()),
+                    );
+                    let time = ui.input(|i| i.time) as f32;
+                    let phase = (time * 0.5).fract();
+                    let width = rail.width() * 0.28;
+                    let start = rail.left() + (rail.width() + width) * phase - width;
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(start.max(rail.left()), rail.top()),
+                        egui::pos2((start + width).min(rail.right()), rail.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(bar, Rounding::same(1.0), theme::CYAN);
+                    theme::glow(ui.painter(), bar, Rounding::same(1.0), theme::CYAN, 3);
+                    ctx.request_repaint();
+                }
             });
     }
 
@@ -561,7 +798,7 @@ impl AegisApp {
                 ui.add_space(6.0);
                 for (screen, label, glyph) in Screen::ALL {
                     if widgets::nav_item(ui, label, glyph, self.screen == screen).clicked() {
-                        self.screen = screen;
+                        self.goto(screen);
                     }
                     ui.add_space(3.0);
                 }
@@ -643,32 +880,59 @@ impl AegisApp {
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|toast| toast.until > Instant::now());
+        let now = Instant::now();
+        self.toasts.retain(|toast| toast.until > now);
         if self.toasts.is_empty() {
             return;
         }
         let screen = ctx.screen_rect();
+        // Top-right, just under the top strip, so results are impossible to miss.
         egui::Area::new(egui::Id::new("toasts"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.right() - 360.0, screen.bottom() - 320.0))
+            .fixed_pos(egui::pos2(screen.right() - 386.0, screen.top() + 70.0))
             .show(ctx, |ui| {
-                for toast in self.toasts.iter().rev().take(4) {
-                    widgets::card_frame().show(ui, |ui| {
-                        ui.set_width(330.0);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("◆").color(toast.tone.color()));
-                            ui.label(
-                                egui::RichText::new(&toast.text)
-                                    .font(theme::mono(11.5))
-                                    .color(theme::TEXT),
-                            );
+                for toast in self.toasts.iter().rev().take(5) {
+                    let age = now.saturating_duration_since(toast.born).as_secs_f64();
+                    let slide = (age * 9.0).clamp(0.0, 1.0) as f32;
+                    let offset = (1.0 - slide) * 40.0;
+                    ui.add_space(offset);
+                    let remaining = (toast.until.saturating_duration_since(now).as_secs_f32()
+                        / 7.0)
+                        .clamp(0.0, 1.0);
+                    let color = toast.tone.color();
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgba_unmultiplied(
+                            20,
+                            12,
+                            36,
+                            (240.0 * slide) as u8,
+                        ))
+                        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.8)))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.set_width(330.0);
+                            ui.horizontal(|ui| {
+                                ui.painter().circle_filled(
+                                    egui::pos2(ui.cursor().left() + 4.0, ui.cursor().center().y),
+                                    4.0,
+                                    color,
+                                );
+                                ui.add_space(14.0);
+                                ui.label(
+                                    egui::RichText::new(&toast.text)
+                                        .font(theme::mono(11.5))
+                                        .color(theme::TEXT),
+                                );
+                            });
+                            ui.add_space(7.0);
+                            widgets::progress_bar(ui, remaining, color, 3.0);
                         });
-                    });
-                    ui.add_space(6.0);
+                    ui.add_space(6.0 + offset * 0.2);
                 }
             });
         if self.animated {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(60));
         }
     }
 
@@ -680,6 +944,9 @@ impl AegisApp {
         self.nav(ctx);
         self.log_panel(ctx);
 
+        // Screen switch sweep: a bright line that crosses the viewport for ~0.5s.
+        self.last_screen = self.screen;
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -687,24 +954,56 @@ impl AegisApp {
                     .inner_margin(egui::Margin::same(18.0)),
             )
             .show(ctx, |ui| {
+                let panel = ui.max_rect();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.screen {
                         Screen::Command => crate::screens::command(self, ui),
                         Screen::Tunnel => crate::screens::tunnel(self, ui),
+                        Screen::Apps => crate::screens::apps(self, ui),
                         Screen::Identity => crate::screens::identity(self, ui),
                         Screen::Proof => crate::screens::proof(self, ui),
                         Screen::Audit => crate::screens::audit(self, ui),
                         Screen::Doors => crate::screens::doors(self, ui),
                     });
+
+                // Screen transition sweep.
+                let now = ui.input(|i| i.time);
+                let age = now - self.screen_switch_at;
+                if (0.0..0.5).contains(&age) {
+                    let t = (age / 0.5) as f32;
+                    let x = panel.left() + panel.width() * t;
+                    let color = theme::VIOLET_HI.linear_multiply(1.0 - t);
+                    ui.painter().line_segment(
+                        [egui::pos2(x, panel.top()), egui::pos2(x, panel.bottom())],
+                        Stroke::new(2.0_f32, color),
+                    );
+                    ctx.request_repaint();
+                }
+
+                // While a job runs, a subtle moving scan wash makes progress tangible.
+                if self.busy.is_some() {
+                    let t = (now as f32 * 0.35).fract();
+                    let x = panel.left() + (panel.width() + 220.0) * t - 220.0;
+                    let wash = egui::Rect::from_min_max(
+                        egui::pos2(x, panel.top()),
+                        egui::pos2((x + 160.0).min(panel.right()), panel.bottom()),
+                    );
+                    ui.painter().rect_filled(
+                        wash,
+                        Rounding::same(0.0),
+                        egui::Color32::from_rgba_unmultiplied(42, 232, 255, 10),
+                    );
+                    ctx.request_repaint();
+                }
             });
 
         crate::screens::palette(self, ctx);
         crate::screens::handle_shortcuts(self, ctx);
         self.toasts(ctx);
 
-        if self.animated {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        if self.animated || self.busy.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
 }
@@ -725,7 +1024,7 @@ fn default_data_dir() -> PathBuf {
     base.join("nerdy-prince-aegis")
 }
 
-fn load_settings(dir: &PathBuf) -> Settings {
+fn load_settings(dir: &Path) -> Settings {
     std::fs::read_to_string(dir.join("settings.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
@@ -777,7 +1076,7 @@ pub fn card<R>(
                         egui::pos2(rect.left(), rect.center().y),
                         egui::pos2(rect.right(), rect.center().y),
                     ],
-                    Stroke::new(1.0, theme::line()),
+                    Stroke::new(1.0_f32, theme::line()),
                 );
             }
         });
@@ -796,7 +1095,93 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// Round rect helper for screens.
-pub fn rr(radius: f32) -> Rounding {
-    Rounding::same(radius)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aegis-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn key_event(key: egui::Key) -> egui::RawInput {
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        input
+    }
+
+    #[test]
+    fn every_screen_renders_without_panicking() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("render"));
+        for (screen, _, _) in Screen::ALL {
+            app.screen = screen;
+            let output = ctx.run(egui::RawInput::default(), |ctx| app.ui(ctx));
+            assert!(
+                !output.shapes.is_empty(),
+                "screen {screen:?} produced no shapes"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_action_routes_the_user_to_doors() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("blocked"));
+        app.settings.allow_network = false;
+        app.screen = Screen::Proof;
+        app.start_leak();
+        assert_eq!(
+            app.screen,
+            Screen::Doors,
+            "a blocked action must open Doors"
+        );
+        assert!(
+            !app.toasts.is_empty(),
+            "a blocked action must explain itself"
+        );
+        assert!(app.busy.is_none(), "a blocked action must not start a job");
+    }
+
+    #[test]
+    fn palette_enter_dispatches_a_command() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("palette"));
+        app.screen = Screen::Audit;
+        app.palette_open = true;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| app.ui(ctx));
+        // The first palette entry is "Go: Command Center".
+        assert_eq!(app.screen, Screen::Command);
+        assert!(
+            !app.palette_open,
+            "the palette must close after running a command"
+        );
+    }
+
+    #[test]
+    fn goto_switches_screen_and_arms_the_sweep() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("goto"));
+        app.goto(Screen::Apps);
+        assert_eq!(app.screen, Screen::Apps);
+        assert!(app.screen_switch_at > 0.0);
+    }
+
+    #[test]
+    fn invalid_proxy_is_reported_before_any_job() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("validate"));
+        app.settings.allow_network = true;
+        app.edit_host = "   ".to_owned();
+        app.start_reach();
+        assert!(app.busy.is_none(), "invalid input must not spawn a job");
+        assert!(!app.toasts.is_empty(), "invalid input must be explained");
+    }
 }

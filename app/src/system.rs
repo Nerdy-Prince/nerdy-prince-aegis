@@ -240,3 +240,142 @@ fn command_stdout(program: &str, args: &[&str]) -> Result<String, String> {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
 }
+
+// ----------------------------------------------------------- app-scope launching
+
+/// Environment variables that make a process (and everything it spawns) use the proxy.
+///
+/// Children inherit the environment, so the whole **process family** is covered for any app
+/// that honours `*_PROXY` / `ALL_PROXY`. `NO_PROXY` keeps loopback and the LAN direct.
+pub fn proxy_env(profile: &ProxyProfile) -> Vec<(String, String)> {
+    let scheme = if profile.kind.is_socks() {
+        "socks5"
+    } else {
+        "http"
+    };
+    let credentials = if profile.has_auth() {
+        format!(
+            "{}:{}@",
+            profile.username.clone().unwrap_or_default(),
+            profile.password.clone().unwrap_or_default()
+        )
+    } else {
+        String::new()
+    };
+    let uri = format!("{scheme}://{credentials}{}:{}", profile.host, profile.port);
+    let bypass = if profile.bypass_local {
+        "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    } else {
+        ""
+    };
+    let mut env: Vec<(String, String)> = [
+        ("ALL_PROXY", uri.as_str()),
+        ("HTTP_PROXY", uri.as_str()),
+        ("HTTPS_PROXY", uri.as_str()),
+        ("http_proxy", uri.as_str()),
+        ("https_proxy", uri.as_str()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect();
+    env.push(("NO_PROXY".to_owned(), bypass.to_owned()));
+    env.push(("no_proxy".to_owned(), bypass.to_owned()));
+    env
+}
+
+/// Launch an executable with the proxy environment applied, returning its pid.
+///
+/// The process' children inherit the environment, so the whole family is routed for
+/// environment-honouring applications. Apps that ignore it need packet-level scoping
+/// (a documented roadmap item).
+///
+/// # Errors
+///
+/// Returns a user-facing error string when validation or spawning fails.
+pub fn launch_with_proxy(
+    exe: &str,
+    args: &[String],
+    profile: &ProxyProfile,
+) -> Result<u32, String> {
+    profile.validated().map_err(|error| error.to_string())?;
+    let exe = exe.trim();
+    if exe.is_empty() {
+        return Err("Choose an executable to launch.".to_owned());
+    }
+    let mut command = Command::new(exe);
+    command.args(args);
+    for (key, value) in proxy_env(profile) {
+        command.env(key, value);
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("launch {exe}: {error}"))?;
+    Ok(child.id())
+}
+
+/// Best-effort termination of a launched process tree (used to detach a scope).
+pub fn kill_tree(pid: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        // `pkill -P` walks one level; we iterate the whole subtree.
+        let mut stack = vec![pid];
+        while let Some(current) = stack.pop() {
+            let output = Command::new("pgrep")
+                .arg("-P")
+                .arg(current.to_string())
+                .output();
+            if let Ok(output) = output {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    if let Ok(child) = line.trim().parse::<u32>() {
+                        stack.push(child);
+                    }
+                }
+            }
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(current.to_string())
+                .status();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T"])
+            .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aegis_core::ProxyKind;
+
+    #[test]
+    fn proxy_env_uses_the_kind_scheme() {
+        let profile = ProxyProfile {
+            kind: ProxyKind::Socks5,
+            ..Default::default()
+        };
+        let env = proxy_env(&profile);
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "ALL_PROXY" && v == "socks5://127.0.0.1:1080"));
+        assert!(env.iter().any(|(k, _)| k == "no_proxy"));
+    }
+
+    #[test]
+    fn proxy_env_carries_credentials_and_bypass() {
+        let profile = ProxyProfile {
+            kind: ProxyKind::Http,
+            username: Some("user".to_owned()),
+            password: Some("pw".to_owned()),
+            bypass_local: false,
+            ..Default::default()
+        };
+        let env = proxy_env(&profile);
+        let all = env.iter().find(|(k, _)| k == "ALL_PROXY").unwrap();
+        assert_eq!(all.1, "http://user:pw@127.0.0.1:1080");
+        let no_proxy = env.iter().find(|(k, _)| k == "NO_PROXY").unwrap();
+        assert!(no_proxy.1.is_empty());
+    }
+}

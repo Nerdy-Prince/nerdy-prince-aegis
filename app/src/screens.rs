@@ -56,6 +56,26 @@ pub fn command(app: &mut AegisApp, ui: &mut egui::Ui) {
     });
     ui.add_space(12.0);
 
+    // When the exit is closed, say so loudly and hand the user the door.
+    if !app.settings.allow_network {
+        widgets::banner(
+            ui,
+            Tone::Alert,
+            "Network egress is closed",
+            "Aegis is in local-only mode: probes and proxying are locked. Grant egress in Doors when you are ready — nothing leaves this machine until then.",
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if widgets::action(ui, "open doors", true, true).clicked() {
+                app.goto(Screen::Doors);
+            }
+            if widgets::action(ui, "run leak scan anyway", false, true).clicked() {
+                app.start_leak();
+            }
+        });
+        ui.add_space(12.0);
+    }
+
     ui.columns(2, |cols| {
         // Left: protection dial
         let protection = app.protection();
@@ -64,8 +84,8 @@ pub fn command(app: &mut AegisApp, ui: &mut egui::Ui) {
             let painter = ui.painter();
             let center = rect.center();
             let radius = 88.0;
-            painter.circle_stroke(center, radius, Stroke::new(2.0, theme::line()));
-            painter.circle_stroke(center, radius - 10.0, Stroke::new(1.0, theme::line()));
+            painter.circle_stroke(center, radius, Stroke::new(2.0_f32, theme::line()));
+            painter.circle_stroke(center, radius - 10.0, Stroke::new(1.0_f32, theme::line()));
             let fraction = match protection {
                 Protection::Unprotected => 0.16,
                 Protection::Partial => 0.55,
@@ -77,9 +97,30 @@ pub fn command(app: &mut AegisApp, ui: &mut egui::Ui) {
                 radius,
                 -std::f32::consts::FRAC_PI_2,
                 fraction * std::f32::consts::TAU,
-                Stroke::new(3.0, protection.color()),
+                Stroke::new(3.0_f32, protection.color()),
             );
             paint::shield_glyph(painter, center, 84.0, theme::VIOLET);
+            // A live scan sweep while a job runs, and a pulse on the verdict ring.
+            let time = ui.input(|i| i.time) as f32;
+            if app.busy.is_some() {
+                paint::arc(
+                    painter,
+                    center,
+                    radius + 6.0,
+                    time * 2.6,
+                    1.5,
+                    Stroke::new(2.4_f32, theme::CYAN),
+                );
+                ui.ctx().request_repaint();
+            } else {
+                let pulse = ((time * 1.8).sin() * 0.5 + 0.5) * 0.6 + 0.4;
+                painter.circle_stroke(
+                    center,
+                    radius + 6.0,
+                    Stroke::new(1.0_f32, protection.color().linear_multiply(pulse)),
+                );
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
             painter.text(center + egui::vec2(0.0, -14.0), egui::Align2::CENTER_CENTER, "", theme::display(22.0), theme::TEXT);
             painter.text(
                 egui::pos2(center.x, center.y + 62.0),
@@ -151,18 +192,33 @@ pub fn command(app: &mut AegisApp, ui: &mut egui::Ui) {
             widgets::metric(ui, "observed exit ip", &exit, theme::CYAN);
         });
 
-        card(&mut cols[1], "modules · scaffolding", Tone::Muted, |ui| {
+        card(&mut cols[1], "modules", Tone::Info, |ui| {
             for feature in app.feature_cards() {
+                let (tone, label) = match feature.state {
+                    aegis_core::FeatureState::Ready => (Tone::Ok, "ready"),
+                    aegis_core::FeatureState::Preview => (Tone::Ok, "preview"),
+                    aegis_core::FeatureState::Unavailable => (Tone::Muted, "unavailable"),
+                    aegis_core::FeatureState::Scaffolded => (Tone::Muted, "scaffolded"),
+                };
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&feature.index).font(theme::font("mono_bold", 12.0)).color(theme::VIOLET_HI));
                     ui.label(egui::RichText::new(&feature.title).font(theme::display(16.0)).color(theme::TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        widgets::chip(ui, Tone::Warn, "scaffolded");
+                        widgets::chip(ui, tone, label);
                     });
                 });
                 ui.label(egui::RichText::new(&feature.summary).font(theme::mono(10.5)).color(theme::text_faint()));
                 ui.add_space(4.0);
             }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if widgets::action(ui, "open app scopes", true, true).clicked() {
+                    app.goto(Screen::Apps);
+                }
+                if widgets::action(ui, "scan now", false, crate::procscan::supported()).clicked() {
+                    app.start_scan_families();
+                }
+            });
         });
     });
 }
@@ -305,6 +361,210 @@ pub fn tunnel(app: &mut AegisApp, ui: &mut egui::Ui) {
     });
 }
 
+// ---------------------------------------------------------------------- apps
+
+/// Per-application scopes: launch an app so its whole process family is tunnelled.
+pub fn apps(app: &mut AegisApp, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Application Scopes")
+                .font(theme::display(30.0))
+                .color(theme::TEXT),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::action(ui, "scan processes", false, crate::procscan::supported()).clicked()
+            {
+                app.start_scan_families();
+            }
+        });
+    });
+    ui.label(
+        egui::RichText::new(
+            "Tunnel one app and everything it spawns — renderers, helpers, crash handlers — as a family.",
+        )
+        .font(theme::mono(11.5))
+        .color(theme::text_dim()),
+    );
+    ui.add_space(12.0);
+
+    // A prominent, one-click gate when network egress is closed.
+    if !app.settings.allow_network {
+        widgets::banner(
+            ui,
+            Tone::Warn,
+            "Network egress is closed",
+            "Launching an app through your proxy needs egress permission. Nothing else on this screen can run until you grant it.",
+        );
+        ui.add_space(6.0);
+        if widgets::action(ui, "open doors to grant", true, true).clicked() {
+            app.goto(Screen::Doors);
+        }
+        ui.add_space(12.0);
+    }
+
+    ui.columns(2, |cols| {
+        card(&mut cols[0], "launch through proxy", Tone::Info, |ui| {
+            ui.label(egui::RichText::new("GIVE AN APP ITS OWN PATH").font(theme::font("mono", 10.0)).color(theme::text_faint()));
+            ui.add_space(6.0);
+            field(ui, "EXECUTABLE PATH", &mut app.edit_app_path, 360.0, false);
+            ui.add_space(6.0);
+            field(ui, "ARGUMENTS (OPTIONAL)", &mut app.edit_app_args, 360.0, false);
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Aegis will start it with ALL_PROXY={} and NO_PROXY for the LAN.",
+                    app.settings.proxy.uri()
+                ))
+                .font(theme::mono(10.0))
+                .color(theme::text_faint()),
+            );
+            ui.add_space(10.0);
+            if widgets::action(ui, "launch with proxy", true, true).clicked() {
+                let exe = app.edit_app_path.trim().to_owned();
+                if exe.is_empty() {
+                    app.toast("Enter an executable path, or pick a detected family.", Tone::Warn);
+                } else {
+                    let label = std::path::Path::new(&exe)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| exe.clone());
+                    app.start_launch_app(exe, label);
+                }
+            }
+            ui.add_space(6.0);
+            hint(
+                ui,
+                "Children inherit the environment, so the whole family follows the proxy. Apps that ignore it need packet-level scoping — a documented roadmap item.",
+            );
+        });
+
+        card(&mut cols[1], "active scopes", Tone::Ok, |ui| {
+            if app.launched.is_empty() {
+                ui.label(egui::RichText::new("Nothing launched yet.").font(theme::display(18.0)).color(theme::TEXT));
+                hint(ui, "Launch an app here to route it and its whole family.");
+            } else {
+                let mut release: Option<u32> = None;
+                for launched in &app.launched {
+                    let elapsed = launched.at.elapsed().as_secs();
+                    row(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(&launched.name).font(theme::display(16.0)).color(theme::TEXT));
+                                ui.label(
+                                    egui::RichText::new(format!("pid {} · {} · {}s", launched.pid, launched.proxy, elapsed))
+                                        .font(theme::mono(10.0))
+                                        .color(theme::text_faint()),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::action(ui, "release", false, true).clicked() {
+                                    release = Some(launched.pid);
+                                }
+                                widgets::chip(ui, Tone::Ok, "tunneled");
+                            });
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                if let Some(pid) = release {
+                    app.release_launched(pid);
+                }
+                hint(ui, "Release stops the process tree Aegis started.");
+            }
+        });
+    });
+
+    ui.add_space(12.0);
+    card(ui, "detected process families", Tone::Muted, |ui| {
+        ui.horizontal(|ui| {
+            if widgets::action(ui, "rescan", false, crate::procscan::supported()).clicked() {
+                app.start_scan_families();
+            }
+            if let Some(at) = app.families_scanned_at {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} families · scanned {}s ago",
+                        app.families.len(),
+                        at.elapsed().as_secs()
+                    ))
+                    .font(theme::mono(10.0))
+                    .color(theme::text_faint()),
+                );
+            }
+        });
+        ui.add_space(6.0);
+        if !crate::procscan::supported() {
+            hint(ui, crate::procscan::supported_note());
+            return;
+        }
+        if app.families.is_empty() {
+            hint(ui, "Nothing scanned yet — press SCAN PROCESSES.");
+            return;
+        }
+        let mut launch: Option<(String, String)> = None;
+        for family in &app.families {
+            row(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(&family.name)
+                                .font(theme::display(16.0))
+                                .color(theme::TEXT),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} processes · {} MB · {}",
+                                family.count(),
+                                family.total_mb(),
+                                family.launch_exe.as_deref().unwrap_or("no path")
+                            ))
+                            .font(theme::mono(10.0))
+                            .color(theme::text_faint()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_launch = family.launch_exe.is_some();
+                        if widgets::action(ui, "launch", false, can_launch).clicked() {
+                            if let Some(exe) = &family.launch_exe {
+                                launch = Some((exe.clone(), family.name.clone()));
+                            }
+                        }
+                        widgets::chip(ui, Tone::Muted, &format!("{} phase", family.count()));
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
+        if let Some((exe, label)) = launch {
+            app.start_launch_app(exe, label);
+        }
+    });
+
+    ui.add_space(12.0);
+    card(ui, "what a family means here", Tone::Info, |ui| {
+        ui.label(
+            egui::RichText::new(
+                "A family is a root process plus every descendant, merged with any process that shares its install directory. Launching through Aegis routes the family for apps that honour the proxy environment. It is a real scope, not a pretend one — and Aegis says plainly when an app falls outside it.",
+            )
+            .font(theme::mono(11.0))
+            .color(theme::text_dim()),
+        );
+    });
+}
+
+/// A glass row wrapper.
+fn row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none()
+        .fill(theme::glass(8))
+        .stroke(Stroke::new(1.0_f32, theme::line()))
+        .rounding(Rounding::same(9.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
 fn field(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32, password: bool) {
     ui.vertical(|ui| {
         ui.label(
@@ -321,8 +581,6 @@ fn field(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32, passwor
         ui.add(edit);
     });
 }
-
-// ------------------------------------------------------------------ identity
 
 /// Clock & identity alignment.
 pub fn identity(app: &mut AegisApp, ui: &mut egui::Ui) {
@@ -402,12 +660,23 @@ pub fn proof(app: &mut AegisApp, ui: &mut egui::Ui) {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::action(ui, "copy report", false, app.report.is_some()).clicked() {
-                if let Some(report) = &app.report {
-                    if let Ok(json) = serde_json::to_string_pretty(report) {
-                        ui.ctx().copy_text(json);
-                        app.toast("Report copied to clipboard.", Tone::Ok);
+                match &app.report {
+                    Some(report) => {
+                        if let Ok(json) = serde_json::to_string_pretty(report) {
+                            ui.ctx().copy_text(json);
+                            app.toast("Report copied to clipboard.", Tone::Ok);
+                        }
                     }
+                    None => app.toast("Run a scan first — there is no report yet.", Tone::Warn),
                 }
+            }
+            if app.busy.is_some() {
+                widgets::spinner(ui, 18.0, theme::CYAN);
+                ui.label(
+                    egui::RichText::new("scanning…")
+                        .font(theme::mono(11.0))
+                        .color(theme::CYAN),
+                );
             }
         });
     });
@@ -421,7 +690,23 @@ pub fn proof(app: &mut AegisApp, ui: &mut egui::Ui) {
     ui.add_space(12.0);
 
     card(ui, "verification", Tone::Info, |ui| {
-        if widgets::hold_to_confirm(
+        if app.busy.is_some() {
+            let label = app.busy.clone().unwrap_or_default();
+            let elapsed = app
+                .busy_since
+                .map(|t| t.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                widgets::spinner(ui, 20.0, theme::CYAN);
+                ui.label(
+                    egui::RichText::new(format!("{label} running — {elapsed:.1}s"))
+                        .font(theme::mono(12.0))
+                        .color(theme::CYAN),
+                );
+            });
+            ui.add_space(8.0);
+            widgets::progress_bar(ui, -1.0, theme::CYAN, 6.0);
+        } else if widgets::hold_to_confirm(
             ui,
             "hold to run leak scan",
             "opens real connections",
@@ -433,7 +718,17 @@ pub fn proof(app: &mut AegisApp, ui: &mut egui::Ui) {
             app.start_leak();
         }
         if !app.settings.allow_network {
-            hint(ui, "Grant network egress in Doors to run probes.");
+            ui.add_space(8.0);
+            widgets::banner(
+                ui,
+                Tone::Warn,
+                "Egress closed",
+                "Probes need network permission. Open Doors, hold to grant, then return here.",
+            );
+            ui.add_space(6.0);
+            if widgets::action(ui, "open doors", true, true).clicked() {
+                app.goto(Screen::Doors);
+            }
         }
     });
 
@@ -458,7 +753,7 @@ pub fn proof(app: &mut AegisApp, ui: &mut egui::Ui) {
                 for check in &report.checks {
                     egui::Frame::none()
                         .fill(theme::glass(8))
-                        .stroke(Stroke::new(1.0, theme::line()))
+                        .stroke(Stroke::new(1.0_f32, theme::line()))
                         .rounding(Rounding::same(9.0))
                         .inner_margin(egui::Margin::symmetric(12.0, 9.0))
                         .show(ui, |ui| {
@@ -773,6 +1068,7 @@ enum Act {
     ToggleAnim,
     Grant,
     Revoke,
+    ScanApps,
 }
 
 /// Command palette overlay.
@@ -783,6 +1079,7 @@ pub fn palette(app: &mut AegisApp, ctx: &egui::Context) {
     let actions: Vec<(String, Act)> = vec![
         ("Go: Command Center".into(), Act::Go(Screen::Command)),
         ("Go: Tunnel".into(), Act::Go(Screen::Tunnel)),
+        ("Go: Application Scopes".into(), Act::Go(Screen::Apps)),
         ("Go: Identity".into(), Act::Go(Screen::Identity)),
         ("Go: Proof".into(), Act::Go(Screen::Proof)),
         ("Go: Audit".into(), Act::Go(Screen::Audit)),
@@ -791,6 +1088,7 @@ pub fn palette(app: &mut AegisApp, ctx: &egui::Context) {
         ("Test proxy reachability".into(), Act::Reach),
         ("Apply system proxy".into(), Act::Apply),
         ("Revert system proxy".into(), Act::Revert),
+        ("Scan application families".into(), Act::ScanApps),
         ("Toggle background animation".into(), Act::ToggleAnim),
         ("Grant network egress".into(), Act::Grant),
         ("Revoke network egress".into(), Act::Revoke),
@@ -863,20 +1161,40 @@ pub fn palette(app: &mut AegisApp, ctx: &egui::Context) {
     if let Some(index) = run {
         if let Some((_, action)) = filtered.get(index) {
             match action {
-                Act::Go(screen) => app.screen = *screen,
+                Act::Go(screen) => app.goto(*screen),
                 Act::Leak => app.start_leak(),
                 Act::Reach => app.start_reach(),
                 Act::Apply => app.start_apply(),
                 Act::Revert => app.start_revert(),
+                Act::ScanApps => {
+                    app.goto(Screen::Apps);
+                    app.start_scan_families();
+                }
                 Act::ToggleAnim => app.animated = !app.animated,
                 Act::Grant => {
                     app.settings.allow_network = true;
                     app.save_settings();
+                    app.audit_event(
+                        aegis_core::AuditKind::SettingsUpdated,
+                        aegis_core::AuditSeverity::Alert,
+                        aegis_core::AuditActor::User,
+                        "Network egress granted.",
+                        None,
+                        false,
+                    );
                     app.toast("Network egress granted.", Tone::Warn);
                 }
                 Act::Revoke => {
                     app.settings.allow_network = false;
                     app.save_settings();
+                    app.audit_event(
+                        aegis_core::AuditKind::SettingsUpdated,
+                        aegis_core::AuditSeverity::Info,
+                        aegis_core::AuditActor::User,
+                        "Network egress revoked.",
+                        None,
+                        false,
+                    );
                     app.toast("Network egress revoked.", Tone::Info);
                 }
             }

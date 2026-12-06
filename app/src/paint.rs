@@ -31,7 +31,10 @@ pub fn background(ctx: &egui::Context) {
         14,
     );
 
-    let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xa9, 0x70, 0xff, 9));
+    let stroke = Stroke::new(
+        1.0_f32,
+        Color32::from_rgba_unmultiplied(0xa9, 0x70, 0xff, 9),
+    );
     let step = 62.0_f32;
     let mut x = rect.left();
     while x < rect.right() {
@@ -86,7 +89,10 @@ pub fn shield_glyph(painter: &egui::Painter, center: Pos2, size: f32, color: Col
         ));
     }
     for i in 0..6 {
-        painter.line_segment([points[i], points[(i + 1) % 6]], Stroke::new(1.4, color));
+        painter.line_segment(
+            [points[i], points[(i + 1) % 6]],
+            Stroke::new(1.4_f32, color),
+        );
     }
     let inner = r * 0.62;
     painter.line_segment(
@@ -94,21 +100,21 @@ pub fn shield_glyph(painter: &egui::Painter, center: Pos2, size: f32, color: Col
             egui::pos2(center.x - inner * 0.7, center.y + inner * 0.35),
             egui::pos2(center.x, center.y - inner * 0.8),
         ],
-        Stroke::new(1.7, theme::VIOLET_HI),
+        Stroke::new(1.7_f32, theme::VIOLET_HI),
     );
     painter.line_segment(
         [
             egui::pos2(center.x, center.y - inner * 0.8),
             egui::pos2(center.x + inner * 0.7, center.y + inner * 0.35),
         ],
-        Stroke::new(1.7, theme::VIOLET_HI),
+        Stroke::new(1.7_f32, theme::VIOLET_HI),
     );
     painter.line_segment(
         [
             egui::pos2(center.x - inner * 0.45, center.y + inner * 0.12),
             egui::pos2(center.x + inner * 0.45, center.y + inner * 0.12),
         ],
-        Stroke::new(1.7, theme::VIOLET_HI),
+        Stroke::new(1.7_f32, theme::VIOLET_HI),
     );
     painter.circle_filled(
         egui::pos2(center.x, center.y - inner * 1.05),
@@ -159,7 +165,7 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], color: Color32) {
         let y = rect.bottom() - 4.0 - (sample / max) * (rect.height() - 8.0);
         let point = egui::pos2(x, y);
         if let Some(prev) = previous {
-            painter.line_segment([prev, point], Stroke::new(1.6, color));
+            painter.line_segment([prev, point], Stroke::new(1.6_f32, color));
         }
         previous = Some(point);
     }

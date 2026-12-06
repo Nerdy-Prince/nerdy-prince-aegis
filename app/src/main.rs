@@ -2,6 +2,7 @@
 
 mod paint;
 mod probe;
+mod procscan;
 mod screens;
 mod state;
 mod system;
@@ -13,6 +14,10 @@ use eframe::egui;
 fn main() -> eframe::Result {
     if std::env::args().any(|arg| arg == "--selftest") {
         selftest();
+        return Ok(());
+    }
+    if std::env::args().any(|arg| arg == "--scan") {
+        scan_families();
         return Ok(());
     }
 
@@ -35,8 +40,10 @@ fn main() -> eframe::Result {
 /// and prints them. Used to verify the network code without the GUI.
 fn selftest() {
     use aegis_core::Settings;
-    let mut settings = Settings::default();
-    settings.allow_network = true;
+    let settings = Settings {
+        allow_network: true,
+        ..Default::default()
+    };
 
     println!(
         "host: os={} arch={} mem={}MB cores={}",
@@ -58,4 +65,23 @@ fn selftest() {
         "{}",
         serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
     );
+}
+
+/// Headless process-family scan (`--scan`): prints detected families as a table.
+fn scan_families() {
+    let families = procscan::scan_families();
+    println!(
+        "process family scan — {} families (os={})",
+        families.len(),
+        std::env::consts::OS
+    );
+    for family in families.iter().take(40) {
+        println!(
+            "{:>5} MB · {:>3} procs · {:<24} {}",
+            family.total_mb(),
+            family.count(),
+            family.name,
+            family.launch_exe.as_deref().unwrap_or("(no exe)")
+        );
+    }
 }
