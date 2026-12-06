@@ -424,9 +424,11 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
     });
 
     // Timezone alignment
+    let mut timezone_mismatch = false;
     if let Some(region) = regions::find(&settings.target_region) {
         let local_offset = chrono::Local::now().offset().local_minus_utc() / 60;
         if let Ok(alignment) = clock::compute(local_offset, &region.timezone, chrono::Utc::now()) {
+            timezone_mismatch = !alignment.aligned;
             checks.push(LeakCheck {
                 id: "timezone".to_owned(),
                 label: "Timezone vs region".to_owned(),
@@ -577,6 +579,15 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         None
     };
 
+    // Classify the live posture from the signals we actually measured.
+    let posture = aegis_core::posture::assess(&aegis_core::PostureSignals {
+        proxy_configured: !settings.proxy.host.trim().is_empty(),
+        direct_ip: direct.as_deref().ok().map(str::to_owned),
+        exit_ip: proxied.as_deref().ok().map(str::to_owned),
+        ipv6_leak: ipv6_state == CheckState::Attention,
+        timezone_mismatch,
+    });
+
     let verdict = if checks.iter().any(|c| c.state == CheckState::Attention) {
         Verdict::Attention
     } else if checks
@@ -595,6 +606,7 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         verdict,
         checks,
         home_country: home_finding,
+        posture: Some(posture),
     }
 }
 

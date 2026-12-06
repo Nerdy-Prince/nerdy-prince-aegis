@@ -51,6 +51,7 @@ let settings: Settings = {
   ntpServer: "pool.ntp.org",
   homeCountry: null,
   geoEchoUrl: "https://ipwho.is/",
+  autoGuard: false,
 };
 let armed = false;
 let shieldSince: string | null = null;
@@ -218,6 +219,7 @@ function leakReport(): LeakReport {
       { id: "clock", label: "Clock drift", value: "Not measured", state: "unsupported", detail: "An NTP probe is required; it ships with Feature 2." },
     ],
     homeCountry: null,
+    posture: null,
   };
 }
 

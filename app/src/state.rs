@@ -192,6 +192,8 @@ pub struct AegisApp {
     pub system_proxy_applied: bool,
     /// Active home-country exposure alarm, raised by the latest leak scan.
     pub home_alarm: Option<aegis_core::HomeCountryFinding>,
+    /// Whether the auto-guard has already fired this session.
+    auto_guard_ran: bool,
     sender: Sender<Msg>,
     receiver: Receiver<Msg>,
 }
@@ -256,6 +258,7 @@ impl AegisApp {
             launched: Vec::new(),
             system_proxy_applied: false,
             home_alarm: None,
+            auto_guard_ran: false,
             sender,
             receiver,
         };
@@ -424,6 +427,20 @@ impl AegisApp {
             .map(|t| t.elapsed().as_secs_f64())
             .unwrap_or(0.0);
         Some((label, elapsed))
+    }
+
+    /// Auto-guard: once per launch, if enabled and permitted, run a leak scan so Aegis can
+    /// react to the live path — and do nothing when there is nothing to fix. It never
+    /// changes system routing on its own; any privileged repair stays a deliberate hold.
+    fn auto_guard(&mut self) {
+        if self.auto_guard_ran {
+            return;
+        }
+        self.auto_guard_ran = true;
+        if self.settings.auto_guard && self.settings.allow_network && self.busy.is_none() {
+            self.log("Auto-guard armed — checking the live path.");
+            self.start_leak();
+        }
     }
 
     /// Clear the active home-country exposure alarm.
@@ -699,6 +716,15 @@ impl AegisApp {
                             } else {
                                 self.home_alarm = None;
                                 self.toast(format!("Leak scan: {:?}", report.verdict), tone);
+                            }
+                            if let Some(posture) = &report.posture {
+                                self.log(format!(
+                                    "[posture] {:?} — {}",
+                                    posture.state, posture.summary
+                                ));
+                                if posture.state == aegis_core::TunnelState::Contained {
+                                    self.log("Auto-guard: path contained — nothing to fix.");
+                                }
                             }
                             self.report = Some(report);
                         }
@@ -1075,6 +1101,7 @@ impl AegisApp {
     /// Render everything for one frame.
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.poll_jobs(ctx);
+        self.auto_guard();
         paint::background(ctx);
         self.top_strip(ctx);
         self.nav(ctx);

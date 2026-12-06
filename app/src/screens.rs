@@ -1016,6 +1016,79 @@ pub fn proof(app: &mut AegisApp, ui: &mut egui::Ui) {
     });
 
     ui.add_space(12.0);
+    card(ui, "path posture · auto-guard", Tone::Info, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("AUTO-GUARD ON LAUNCH")
+                    .font(theme::font("mono", 10.0))
+                    .color(theme::text_faint()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut on = app.settings.auto_guard;
+                if widgets::switch(ui, &mut on, true) {
+                    app.settings.auto_guard = on;
+                    app.save_settings();
+                    app.toast(
+                        if on {
+                            "Auto-guard on — Aegis checks the path each launch."
+                        } else {
+                            "Auto-guard off."
+                        },
+                        Tone::Info,
+                    );
+                }
+            });
+        });
+        hint(
+            ui,
+            "When on, Aegis scans once at launch, reacts to the live path, and does nothing if there is nothing to fix. It never changes system routing by itself.",
+        );
+        ui.add_space(8.0);
+        match app
+            .report
+            .as_ref()
+            .and_then(|report| report.posture.as_ref())
+        {
+            Some(posture) => {
+                let tone = match posture.state {
+                    aegis_core::TunnelState::Contained => Tone::Ok,
+                    aegis_core::TunnelState::Partial | aegis_core::TunnelState::Leaking => {
+                        Tone::Alert
+                    }
+                    aegis_core::TunnelState::Direct => Tone::Warn,
+                    aegis_core::TunnelState::Unknown => Tone::Muted,
+                };
+                ui.horizontal(|ui| {
+                    widgets::chip(ui, tone, &format!("{:?}", posture.state).to_lowercase());
+                    if let (Some(direct), Some(exit)) = (&posture.direct_ip, &posture.exit_ip) {
+                        ui.label(
+                            egui::RichText::new(format!("direct {direct} → exit {exit}"))
+                                .font(theme::mono(10.0))
+                                .color(theme::text_faint()),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(&posture.summary)
+                        .font(theme::mono(11.0))
+                        .color(theme::text_dim()),
+                );
+                for action in &posture.actions {
+                    ui.label(
+                        egui::RichText::new(format!("• {} — {}", action.title, action.detail))
+                            .font(theme::mono(10.0))
+                            .color(theme::text_faint()),
+                    );
+                }
+            }
+            None => {
+                hint(ui, "Run a leak scan to classify the path.");
+            }
+        }
+    });
+
+    ui.add_space(12.0);
 
     card(ui, "verification", Tone::Info, |ui| {
         if app.busy.is_some() {

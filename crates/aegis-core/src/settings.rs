@@ -71,6 +71,10 @@ pub struct Settings {
     /// Endpoint that resolves the country of an IP, used for home-country awareness.
     #[serde(default = "default_geo_echo")]
     pub geo_echo_url: String,
+    /// When true, Aegis runs a leak scan on launch, reacts to the live posture, and does
+    /// nothing if there is nothing to fix. It never changes system routing on its own.
+    #[serde(default)]
+    pub auto_guard: bool,
 }
 
 impl Default for Settings {
@@ -85,6 +89,7 @@ impl Default for Settings {
             ntp_server: default_ntp(),
             home_country: None,
             geo_echo_url: default_geo_echo(),
+            auto_guard: false,
         }
     }
 }

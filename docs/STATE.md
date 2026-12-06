@@ -19,8 +19,24 @@ Keep this file current. Everything needed to continue the project lives here or 
 | Member | What | Stack | Memory |
 |--------|------|-------|--------|
 | `app/` | **Current shell** `aegis-app`, bin `nerdy-prince-aegis` | pure Rust · egui/eframe **0.29.1** | ~85 MB |
-| `crates/aegis-core/` | Domain: audit chain, clock, regions, countries, report, settings, **proxy**, status | pure Rust, 49 tests | — |
+| `crates/aegis-core/` | Domain: audit chain, clock, regions, countries, report, settings, **proxy**, **posture**, status | pure Rust, 58 tests | — |
 | `src-tauri/` | **Legacy** Tauri/WebKit shell (kept for reference) | Tauri 2 | ~300 MB |
+
+## Unreleased (post v0.4.1) — path posture & auto-guard
+
+- **Core `posture` module:** `TunnelState` (`direct`/`leaking`/`partial`/`contained`/`unknown`)
+  + `assess(&PostureSignals)` classifies the live path from measured signals (proxy set?,
+  direct vs exit IP, IPv6 leak, timezone mismatch). Pure + unit-tested.
+- **`LeakReport.posture`** carries the classification; `Settings.auto_guard` (default off).
+- **Auto-guard:** when on, Aegis scans **once at launch**, logs an `[posture]` line, and does
+  nothing when the path is contained. It **never** changes system routing on its own.
+- **Proof screen** shows a *path posture · auto-guard* card: state chip, `direct → exit`,
+  summary, and the recommended (safe vs privileged) actions.
+- **`docs/TUNNEL_ARCHITECTURE.md`:** honest current-state table, the whole-system TUN design
+  learned from Arman VPN (privileged helper + `sing-tun`/gVisor + fail-closed kill switch) and
+  the Linux per-app patterns (netns+veth; cgroup v2 + nftables + fwmark), the GPL-vs-MIT
+  licensing note, and the nationality-surface checklist. **Tunnelling all apps is NOT built.**
+- Working tree is **uncommitted**; no release cut for this yet.
 
 ## Build / run / verify
 

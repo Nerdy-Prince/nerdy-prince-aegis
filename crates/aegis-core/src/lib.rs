@@ -10,6 +10,7 @@
 //! - [`countries`] — selectable home countries for exposure alarms.
 //! - [`error`] — domain error values with user-facing remediation.
 //! - [`features`] — the scaffolded feature registry shown on the dashboard.
+//! - [`posture`] — classify the live network posture (tunnelled / leaking) from signals.
 //! - [`regions`] — supported exit-region profiles.
 //! - [`report`] — leak-check report types and the honest demo preview.
 //! - [`settings`] — settings and the locked permission envelope.
@@ -22,6 +23,7 @@ pub mod clock;
 pub mod countries;
 pub mod error;
 pub mod features;
+pub mod posture;
 pub mod proxy;
 pub mod regions;
 pub mod report;
@@ -35,6 +37,7 @@ pub use clock::ClockAlignment;
 pub use countries::CountryProfile;
 pub use error::{CoreError, IpcErrorBody};
 pub use features::{FeatureCard, FeatureScope, FeatureState};
+pub use posture::{Posture, PostureAction, PostureSignals, TunnelState};
 pub use proxy::{ProxyKind, ProxyProfile};
 pub use regions::{RegionProfile, DEFAULT_REGION};
 pub use report::{CheckState, HomeCountryFinding, LeakCheck, LeakReport, Verdict};

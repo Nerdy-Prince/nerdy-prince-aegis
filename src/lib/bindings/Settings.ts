@@ -41,4 +41,9 @@ homeCountry: string | null,
 /**
  * Endpoint that resolves the country of an IP, used for home-country awareness.
  */
-geoEchoUrl: string, };
+geoEchoUrl: string, 
+/**
+ * When true, Aegis runs a leak scan on launch, reacts to the live posture, and does
+ * nothing if there is nothing to fix. It never changes system routing on its own.
+ */
+autoGuard: boolean, };

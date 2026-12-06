@@ -4,6 +4,7 @@ use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::posture::Posture;
 use crate::regions::{format_offset, RegionProfile};
 
 /// State of a single verification check.
@@ -85,6 +86,8 @@ pub struct LeakReport {
     pub checks: Vec<LeakCheck>,
     /// Present only when a probe or signal still exposed the user's home country.
     pub home_country: Option<HomeCountryFinding>,
+    /// Classified network posture from the same scan. `None` for a simulated preview.
+    pub posture: Option<Posture>,
 }
 
 /// Build the demo preview. No sockets are opened, no system settings change.
@@ -146,6 +149,7 @@ pub fn simulated_preview(region: &RegionProfile, armed: bool) -> LeakReport {
         },
         checks,
         home_country: None,
+        posture: None,
     }
 }
 
