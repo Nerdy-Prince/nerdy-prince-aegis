@@ -105,12 +105,12 @@ is. Current coverage:
 |---|---|---|
 | Public IPv4 (direct vs exit) | ✅ probed | leak scan |
 | IPv6 escape | ✅ probed | leak scan |
-| DNS resolver identity | ⚠️ observed only | leak scan (no leak decision yet) |
+| DNS resolver identity + **leak decision** | ✅ decided | direct vs proxied resolver match ⇒ `attention` |
 | Timezone / UTC offset | ✅ probed | leak scan |
 | Clock drift (SNTP) | ✅ probed | leak scan |
 | Home-country exposure | ✅ alarm | leak scan |
+| System locale / language | 👁 read-only | `locale` check (LC_ALL/LANG) |
 | WebRTC (browser) | ⛔ marked unsupported | native app; belongs to app scopes |
-| System locale / language | ❌ not read | — |
 | TLS fingerprint (JA3/JA4) | ❌ not addressed | — |
 | TCP/IP fingerprint (p0f: TTL/MTU/window) | ❌ not addressed | — |
 | HTTP headers (Accept-Language, UA) | ❌ not addressed | app/browser level |
@@ -123,12 +123,13 @@ is. Current coverage:
 
 ## 6. Roadmap (phases)
 
-1. **v0.4.1 (done):** proxy config + real leak probes + home-country alarm + responsive UI +
-   **path posture & auto-guard** (detect tunnelled/leaking/partial; react; do nothing if clean).
-2. **Next:** DNS leak decision + locale/language check + TCP/TLS fingerprint *readout* (report
-   only, no spoofing) so the surface is at least visible.
-3. **Tunnel:** `aegis-helper` + TUN + fail-closed kill switch (Linux first: nftables + cgroup).
-4. **Per-app:** cgroup/nftables selection (Linux), WFP (Windows), Network Extension (macOS).
+1. **v0.4.1 (done):** proxy config + real leak probes + home-country alarm + responsive UI.
+2. **Done (unreleased):** **path posture & auto-guard** (detect tunnelled/leaking/partial; react;
+   do nothing if clean) + **DNS leak decision** + **locale readout** + the pure **`tunnel`
+   planner** (`TunnelPlan::linux_commands`, fail-closed ordering, tested).
+3. **Next:** TCP/TLS fingerprint *readout* (report only, no spoofing) so the surface is visible.
+4. **Tunnel:** `aegis-helper` binary that consumes `TunnelPlan` (Linux first: TUN + nftables +
+   cgroup; then Windows WFP, macOS Network Extension). Runs only with explicit root consent.
 5. **Antispoof (optional):** TLS fragmentation / handshake mimicry.
 
 Each phase ships only when a **real** probe confirms it; nothing is marked verified on faith.

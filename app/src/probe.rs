@@ -400,27 +400,41 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         detail: ipv6_detail,
     });
 
-    // DNS resolver identity (through the proxy)
-    let dns = fetch(&agent(Some(proxy), timeout), &settings.dns_echo_url)
+    // DNS resolver identity — through the proxy and directly, to decide if DNS leaks.
+    let parse_dns = |body: String| -> Option<String> {
+        serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("dns")
+                    .and_then(|d| d.get("ip"))
+                    .and_then(|ip| ip.as_str().map(str::to_owned))
+            })
+    };
+    let dns_direct = fetch(&agent(None, timeout), &settings.dns_echo_url)
         .ok()
-        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-        .and_then(|value| {
-            value
-                .get("dns")
-                .and_then(|d| d.get("ip"))
-                .and_then(|ip| ip.as_str().map(str::to_owned))
-        });
-    let dns_present = dns.is_some();
+        .and_then(parse_dns);
+    let dns_proxied = fetch(&agent(Some(proxy), timeout), &settings.dns_echo_url)
+        .ok()
+        .and_then(parse_dns);
+    let dns_leak = matches!((&dns_direct, &dns_proxied), (Some(d), Some(p)) if d == p);
     checks.push(LeakCheck {
         id: "dns".to_owned(),
         label: "DNS resolver".to_owned(),
-        value: dns.unwrap_or_else(|| "unknown".to_owned()),
-        state: if dns_present {
+        value: dns_proxied.clone().unwrap_or_else(|| "unknown".to_owned()),
+        state: if dns_leak {
+            CheckState::Attention
+        } else if dns_proxied.is_some() {
             CheckState::Verified
         } else {
             CheckState::Unverified
         },
-        detail: "The resolver that answered while tunnel traffic was active.".to_owned(),
+        detail: if dns_leak {
+            "The resolver through the tunnel matches the direct resolver — DNS is not tunnelled."
+                .to_owned()
+        } else {
+            "The resolver that answered while tunnel traffic was active.".to_owned()
+        },
     });
 
     // Timezone alignment
@@ -477,6 +491,23 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
             detail: "SNTP (UDP 123) and the HTTP Date fallback were both unreachable.".to_owned(),
         }),
     }
+
+    // Locale / language: readable by local apps; a tunnel does not change it.
+    let locale = std::env::var("LC_ALL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var("LC_MESSAGES").ok().filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var("LANG").ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| "unset".to_owned());
+    checks.push(LeakCheck {
+        id: "locale".to_owned(),
+        label: "Locale / language".to_owned(),
+        value: locale,
+        state: CheckState::Unverified,
+        detail:
+            "Local apps and pages can read your language and region; the tunnel does not hide it."
+                .to_owned(),
+    });
 
     checks.push(LeakCheck {
         id: "webrtc".to_owned(),
@@ -586,6 +617,7 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         exit_ip: proxied.as_deref().ok().map(str::to_owned),
         ipv6_leak: ipv6_state == CheckState::Attention,
         timezone_mismatch,
+        dns_leak,
     });
 
     let verdict = if checks.iter().any(|c| c.state == CheckState::Attention) {

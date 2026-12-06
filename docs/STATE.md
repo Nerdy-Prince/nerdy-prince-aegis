@@ -26,7 +26,14 @@ Keep this file current. Everything needed to continue the project lives here or 
 
 - **Core `posture` module:** `TunnelState` (`direct`/`leaking`/`partial`/`contained`/`unknown`)
   + `assess(&PostureSignals)` classifies the live path from measured signals (proxy set?,
-  direct vs exit IP, IPv6 leak, timezone mismatch). Pure + unit-tested.
+  direct vs exit IP, **DNS leak**, IPv6 leak, timezone mismatch). Pure + unit-tested.
+- **DNS leak decision:** the scan now fetches the resolver **direct and through the proxy**;
+  if they match, DNS is flagged (`dns` check → `attention`).
+- **Locale readout:** a `locale` check shows `LC_ALL`/`LANG` (visible to local apps) — read-only.
+- **Core `tunnel` module:** a **pure planner** — `TunnelPlan` + `linux_commands()` /
+  `linux_teardown()` emit the exact TUN + **fail-closed** nftables kill-switch + route sequence
+  (kill switch installed *before* the default route). Generates commands as data; **executes
+  nothing**. Unit-tested.
 - **`LeakReport.posture`** carries the classification; `Settings.auto_guard` (default off).
 - **Auto-guard:** when on, Aegis scans **once at launch**, logs an `[posture]` line, and does
   nothing when the path is contained. It **never** changes system routing on its own.
@@ -36,7 +43,7 @@ Keep this file current. Everything needed to continue the project lives here or 
   learned from Arman VPN (privileged helper + `sing-tun`/gVisor + fail-closed kill switch) and
   the Linux per-app patterns (netns+veth; cgroup v2 + nftables + fwmark), the GPL-vs-MIT
   licensing note, and the nationality-surface checklist. **Tunnelling all apps is NOT built.**
-- Working tree is **uncommitted**; no release cut for this yet.
+- Working tree is **committed locally, not pushed**; no release cut yet.
 
 ## Build / run / verify
 

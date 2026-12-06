@@ -23,4 +23,8 @@ ipv6Leak: boolean,
 /**
  * The system timezone disagrees with the chosen exit region.
  */
-timezoneMismatch: boolean, };
+timezoneMismatch: boolean, 
+/**
+ * The DNS resolver seen through the tunnel equals the direct resolver (DNS is not tunnelled).
+ */
+dnsLeak: boolean, };

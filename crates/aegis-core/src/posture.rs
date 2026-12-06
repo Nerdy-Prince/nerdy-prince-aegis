@@ -55,6 +55,8 @@ pub struct PostureSignals {
     pub ipv6_leak: bool,
     /// The system timezone disagrees with the chosen exit region.
     pub timezone_mismatch: bool,
+    /// The DNS resolver seen through the tunnel equals the direct resolver (DNS is not tunnelled).
+    pub dns_leak: bool,
 }
 
 /// The classified posture, with the signals and recommended actions behind it.
@@ -145,6 +147,9 @@ pub fn assess(signals: &PostureSignals) -> Posture {
     if signals.ipv6_leak {
         leaks.push("IPv6".to_owned());
     }
+    if signals.dns_leak {
+        leaks.push("DNS".to_owned());
+    }
     if signals.timezone_mismatch {
         leaks.push("timezone".to_owned());
     }
@@ -160,6 +165,15 @@ pub fn assess(signals: &PostureSignals) -> Posture {
         }
     } else {
         let mut actions = Vec::new();
+        if signals.dns_leak {
+            actions.push(PostureAction {
+                id: "fix_dns".to_owned(),
+                title: "Tunnel DNS".to_owned(),
+                detail: "The resolver is the same with and without the tunnel — queries leak."
+                    .to_owned(),
+                safe_auto: false,
+            });
+        }
         if signals.ipv6_leak {
             actions.push(PostureAction {
                 id: "fix_ipv6".to_owned(),
@@ -179,7 +193,7 @@ pub fn assess(signals: &PostureSignals) -> Posture {
         }
         Posture {
             state: TunnelState::Partial,
-            summary: format!("Exit changed, but {} still escapes.", leaks.join(" and ")),
+            summary: format!("Exit changed, but {} still leaks.", leaks.join(" and ")),
             direct_ip: direct,
             exit_ip: exit,
             leaks,
@@ -199,6 +213,7 @@ mod tests {
             exit_ip: Some("198.51.100.20".to_owned()),
             ipv6_leak: false,
             timezone_mismatch: false,
+            dns_leak: false,
         }
     }
 
@@ -249,5 +264,16 @@ mod tests {
         assert_eq!(posture.state, TunnelState::Partial);
         assert_eq!(posture.leaks.len(), 2);
         assert_eq!(posture.actions.len(), 2);
+    }
+
+    #[test]
+    fn dns_leak_is_reported_and_ordered_first() {
+        let posture = assess(&PostureSignals {
+            dns_leak: true,
+            ..signals()
+        });
+        assert_eq!(posture.state, TunnelState::Partial);
+        assert_eq!(posture.leaks, vec!["DNS".to_owned()]);
+        assert_eq!(posture.actions[0].id, "fix_dns");
     }
 }

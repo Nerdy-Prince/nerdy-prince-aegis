@@ -15,6 +15,7 @@
 //! - [`report`] — leak-check report types and the honest demo preview.
 //! - [`settings`] — settings and the locked permission envelope.
 //! - [`status`] — the aggregate system status DTO.
+//! - [`tunnel`] — a pure, reviewable planner for the TUN + kill-switch a helper would run.
 
 #![deny(missing_docs)]
 
@@ -29,6 +30,7 @@ pub mod regions;
 pub mod report;
 pub mod settings;
 pub mod status;
+pub mod tunnel;
 
 pub use audit::{
     AuditActor, AuditEntry, AuditKind, AuditSeverity, AuditStore, AuditSummary, NewAuditEvent,
@@ -43,6 +45,7 @@ pub use regions::{RegionProfile, DEFAULT_REGION};
 pub use report::{CheckState, HomeCountryFinding, LeakCheck, LeakReport, Verdict};
 pub use settings::{PermissionState, RiskLevel, Settings};
 pub use status::{HostInfo, ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment};
+pub use tunnel::{Command, PinnedEndpoint, TunnelPlan};
 
 /// Display name shown in diagnostics and exported reports.
 pub const APP_NAME: &str = "Nerdy Prince Aegis";
