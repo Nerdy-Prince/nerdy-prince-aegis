@@ -8,10 +8,17 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+  # Unmaintained (not vulnerable) advisories for the timezone/clock crates we rely on.
+  # Tracked for a future migration; ignoring keeps CI honest about the reason.
+  "RUSTSEC-2026-0543", # chrono is unmaintained
+  "RUSTSEC-2026-0555", # chrono-tz is unmaintained
+]
 
 [licenses]
 version = 2
+# Our own crates are `publish = false`; they need no license expression.
+private = { ignore = true }
 allow = [
   "MIT",
   "Apache-2.0",
@@ -24,6 +31,10 @@ allow = [
   "MPL-2.0",
   "CC0-1.0",
   "OFL-1.1",
+  # Transitive dependencies pulled by the network/HTTP stack and platform glue.
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+  "LicenseRef-UFL-1.0",
 ]
 confidence-threshold = 0.9
 

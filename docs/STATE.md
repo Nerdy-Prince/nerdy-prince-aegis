@@ -71,6 +71,9 @@ libxinerama-dev libgl1-mesa-dev libwayland-dev libasound2-dev pkg-config`.
 - CI: `.github/workflows/ci.yml` (domain · supply-chain · ui · shell · **app**) and
   `release.yml` (3‑OS matrix → softprops release with `docs/RELEASE_NOTES_v0.3.0.md`).
   Packaging scripts must be invoked via `bash …` (exec bit is not reliable on macOS).
+- Supply chain (`deny.toml`): path deps carry a `version` (no wildcards); `[licenses] private = true`
+  skips our `publish = false` crates; allows `BSL-1.0`, `CDLA-Permissive-2.0`, `LicenseRef-UFL-1.0`;
+  `chrono`/`chrono-tz` unmaintained advisories are documented in `[advisories] ignore` (no CVE).
 
 ## Current task — shipped in v0.3.0
 

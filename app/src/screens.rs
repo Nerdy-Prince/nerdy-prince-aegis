@@ -498,7 +498,10 @@ pub fn apps(app: &mut AegisApp, ui: &mut egui::Ui) {
             return;
         }
         if app.families.is_empty() {
-            hint(ui, "Nothing scanned yet — press SCAN PROCESSES.");
+            hint(
+                ui,
+                "Nothing scanned yet — press RESCAN to detect installed apps.",
+            );
             return;
         }
         let mut launch: Option<(String, String)> = None;
@@ -529,7 +532,7 @@ pub fn apps(app: &mut AegisApp, ui: &mut egui::Ui) {
                                 launch = Some((exe.clone(), family.name.clone()));
                             }
                         }
-                        widgets::chip(ui, Tone::Muted, &format!("{} phase", family.count()));
+                        widgets::chip(ui, Tone::Muted, &format!("{} procs", family.count()));
                     });
                 });
             });

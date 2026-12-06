@@ -192,8 +192,10 @@ mod tests {
 
     #[test]
     fn rejects_bad_hosts_and_ports() {
-        let mut profile = ProxyProfile::default();
-        profile.host = "   ".to_owned();
+        let mut profile = ProxyProfile {
+            host: "   ".to_owned(),
+            ..Default::default()
+        };
         assert!(profile.validated().is_err());
 
         profile.host = "good.example".to_owned();
@@ -207,9 +209,11 @@ mod tests {
 
     #[test]
     fn builds_authorised_uri() {
-        let mut profile = ProxyProfile::default();
-        profile.username = Some("user".to_owned());
-        profile.password = Some("pw".to_owned());
+        let profile = ProxyProfile {
+            username: Some("user".to_owned()),
+            password: Some("pw".to_owned()),
+            ..Default::default()
+        };
         assert_eq!(profile.uri_with_auth(), "socks5://user:pw@127.0.0.1:1080");
         assert!(profile.has_auth());
         assert!(!profile.uri().contains("pw"));
