@@ -7,6 +7,7 @@
 //! Modules:
 //! - [`audit`] — append-only, hash-chained audit journal.
 //! - [`clock`] — DST-aware timezone offset alignment.
+//! - [`countries`] — selectable home countries for exposure alarms.
 //! - [`error`] — domain error values with user-facing remediation.
 //! - [`features`] — the scaffolded feature registry shown on the dashboard.
 //! - [`regions`] — supported exit-region profiles.
@@ -18,6 +19,7 @@
 
 pub mod audit;
 pub mod clock;
+pub mod countries;
 pub mod error;
 pub mod features;
 pub mod proxy;
@@ -30,11 +32,12 @@ pub use audit::{
     AuditActor, AuditEntry, AuditKind, AuditSeverity, AuditStore, AuditSummary, NewAuditEvent,
 };
 pub use clock::ClockAlignment;
+pub use countries::CountryProfile;
 pub use error::{CoreError, IpcErrorBody};
 pub use features::{FeatureCard, FeatureScope, FeatureState};
 pub use proxy::{ProxyKind, ProxyProfile};
 pub use regions::{RegionProfile, DEFAULT_REGION};
-pub use report::{CheckState, LeakCheck, LeakReport, Verdict};
+pub use report::{CheckState, HomeCountryFinding, LeakCheck, LeakReport, Verdict};
 pub use settings::{PermissionState, RiskLevel, Settings};
 pub use status::{HostInfo, ShieldState, ShieldStatus, SystemStatus, VaultState, VerifiedMoment};
 

@@ -170,3 +170,70 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], color: Color32) {
         previous = Some(point);
     }
 }
+
+/// Paint a small country flag inside `rect`, or a code badge when no simple flag is known.
+///
+/// egui cannot rasterise colour emoji, so the real flags are drawn from a compact table of
+/// horizontal/vertical band flags; everything else degrades to a clean two-letter badge.
+pub fn flag(painter: &egui::Painter, rect: egui::Rect, code: &str) {
+    let rounding = Rounding::same(2.5);
+    if let Some((vertical, colors)) = band_flag(code) {
+        let count = colors.len() as f32;
+        for (index, color) in colors.iter().enumerate() {
+            let band = if vertical {
+                let width = rect.width() / count;
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + width * index as f32, rect.top()),
+                    egui::vec2(width + 0.5, rect.height()),
+                )
+            } else {
+                let height = rect.height() / count;
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.top() + height * index as f32),
+                    egui::vec2(rect.width(), height + 0.5),
+                )
+            };
+            painter.rect_filled(band, rounding, *color);
+        }
+    } else {
+        painter.rect_filled(rect, rounding, theme::glass(34));
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            code.to_ascii_uppercase(),
+            theme::font("mono_bold", (rect.height() * 0.5).max(9.0)),
+            theme::TEXT,
+        );
+    }
+    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, theme::line()));
+}
+
+/// Band definitions for common flags: `(vertical, bands top→bottom or left→right)`.
+fn band_flag(code: &str) -> Option<(bool, &'static [Color32])> {
+    const GREEN: Color32 = Color32::from_rgb(0x23, 0x9f, 0x40);
+    const WHITE: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf4);
+    const RED: Color32 = Color32::from_rgb(0xda, 0x00, 0x00);
+    const BLUE: Color32 = Color32::from_rgb(0x00, 0x39, 0xa6);
+    const BLACK: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
+    const GOLD: Color32 = Color32::from_rgb(0xff, 0xce, 0x00);
+    const ORANGE: Color32 = Color32::from_rgb(0xff, 0x88, 0x3e);
+    const YELLOW: Color32 = Color32::from_rgb(0xfd, 0xda, 0x24);
+    const FRANCE_BLUE: Color32 = Color32::from_rgb(0x00, 0x55, 0xa4);
+
+    match code.to_ascii_uppercase().as_str() {
+        // Horizontal tricolours.
+        "IR" => Some((false, &[GREEN, WHITE, RED])),
+        "RU" => Some((false, &[WHITE, BLUE, RED])),
+        "DE" => Some((false, &[BLACK, RED, GOLD])),
+        "NL" => Some((false, &[RED, WHITE, BLUE])),
+        "AT" => Some((false, &[RED, WHITE, RED])),
+        "EG" | "SY" | "YE" | "IQ" | "SD" => Some((false, &[RED, WHITE, BLACK])),
+        "VE" => Some((false, &[YELLOW, BLUE, RED])),
+        // Vertical tricolours.
+        "FR" => Some((true, &[FRANCE_BLUE, WHITE, RED])),
+        "IT" => Some((true, &[GREEN, WHITE, RED])),
+        "IE" => Some((true, &[GREEN, WHITE, ORANGE])),
+        "BE" => Some((true, &[BLACK, YELLOW, RED])),
+        _ => None,
+    }
+}

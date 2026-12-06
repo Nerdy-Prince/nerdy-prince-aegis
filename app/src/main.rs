@@ -24,7 +24,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([1120.0, 720.0])
+            .with_min_inner_size([720.0, 520.0])
             .with_title("Nerdy Prince Aegis"),
         ..Default::default()
     };

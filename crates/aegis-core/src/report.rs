@@ -55,6 +55,21 @@ pub struct LeakCheck {
     pub detail: String,
 }
 
+/// A dedicated home-country exposure: the user's own country was still visible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HomeCountryFinding {
+    /// ISO 3166-1 alpha-2 code, uppercase.
+    pub code: String,
+    /// Country name.
+    pub name: String,
+    /// Flag emoji.
+    pub flag: String,
+    /// The signals that exposed it (for example "direct IP", "exit IP", "IPv6").
+    pub seen_in: Vec<String>,
+}
+
 /// A timestamped set of checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +83,8 @@ pub struct LeakReport {
     pub verdict: Verdict,
     /// Check rows.
     pub checks: Vec<LeakCheck>,
+    /// Present only when a probe or signal still exposed the user's home country.
+    pub home_country: Option<HomeCountryFinding>,
 }
 
 /// Build the demo preview. No sockets are opened, no system settings change.
@@ -128,6 +145,7 @@ pub fn simulated_preview(region: &RegionProfile, armed: bool) -> LeakReport {
             Verdict::Incomplete
         },
         checks,
+        home_country: None,
     }
 }
 

@@ -32,4 +32,13 @@ dnsEchoUrl: string,
 /**
  * NTP server for clock-drift measurement.
  */
-ntpServer: string, };
+ntpServer: string, 
+/**
+ * The country the user is physically in. When set, any probe that still points back
+ * at it raises a dedicated alarm, separate from the ordinary leak checks.
+ */
+homeCountry: string | null, 
+/**
+ * Endpoint that resolves the country of an IP, used for home-country awareness.
+ */
+geoEchoUrl: string, };

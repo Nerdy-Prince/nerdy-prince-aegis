@@ -190,6 +190,8 @@ pub struct AegisApp {
     pub launched: Vec<LaunchedApp>,
     /// Whether a proxy is currently applied to the OS.
     pub system_proxy_applied: bool,
+    /// Active home-country exposure alarm, raised by the latest leak scan.
+    pub home_alarm: Option<aegis_core::HomeCountryFinding>,
     sender: Sender<Msg>,
     receiver: Receiver<Msg>,
 }
@@ -253,6 +255,7 @@ impl AegisApp {
             families_scanned_at: None,
             launched: Vec::new(),
             system_proxy_applied: false,
+            home_alarm: None,
             sender,
             receiver,
         };
@@ -421,6 +424,73 @@ impl AegisApp {
             .map(|t| t.elapsed().as_secs_f64())
             .unwrap_or(0.0);
         Some((label, elapsed))
+    }
+
+    /// Clear the active home-country exposure alarm.
+    pub fn dismiss_home_alarm(&mut self) {
+        if self.home_alarm.take().is_some() {
+            self.log("[alarm] home-country alarm acknowledged.");
+        }
+    }
+
+    /// The dedicated, pulsing home-country exposure alarm shown above every screen.
+    fn home_alarm_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(finding) = self.home_alarm.clone() else {
+            return;
+        };
+        let pulse = (ui.input(|i| i.time) as f32 * 3.0).sin() * 0.5 + 0.5;
+        let color = theme::RED;
+        egui::Frame::none()
+            .fill(egui::Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                24 + (pulse * 22.0) as u8,
+            ))
+            .stroke(Stroke::new(
+                2.0_f32,
+                color.linear_multiply(0.65 + pulse * 0.35),
+            ))
+            .rounding(Rounding::same(12.0))
+            .inner_margin(egui::Margin::symmetric(16.0, 12.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (flag_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(36.0, 26.0), egui::Sense::hover());
+                    paint::flag(ui.painter(), flag_rect, &finding.code);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "HOME-COUNTRY EXPOSURE — {} is still visible",
+                                finding.name
+                            ))
+                            .font(theme::font("mono_bold", 14.0))
+                            .color(color),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Seen via {} · code {} · this is separate from the other checks.",
+                                finding.seen_in.join(", "),
+                                finding.code
+                            ))
+                            .font(theme::mono(11.0))
+                            .color(theme::text_dim()),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::action(ui, "dismiss", false, true).clicked() {
+                            self.dismiss_home_alarm();
+                        }
+                        if widgets::action(ui, "re-scan", true, true).clicked() {
+                            self.start_leak();
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
+        ui.ctx().request_repaint();
     }
 
     /// Test proxy reachability.
@@ -601,7 +671,35 @@ impl AegisApp {
                                 Some(format!("{:?}", report.verdict)),
                                 false,
                             );
-                            self.toast(format!("Leak scan: {:?}", report.verdict), tone);
+                            if let Some(finding) = report.home_country.clone() {
+                                let where_seen = finding.seen_in.join(", ");
+                                self.home_alarm = Some(finding.clone());
+                                self.log(format!(
+                                    "[alarm] home-country exposure: {} via {where_seen}",
+                                    finding.name
+                                ));
+                                self.audit_event(
+                                    AuditKind::VerificationRun,
+                                    AuditSeverity::Alert,
+                                    AuditActor::System,
+                                    &format!(
+                                        "Home-country exposure: {} ({}) still visible.",
+                                        finding.name, finding.code
+                                    ),
+                                    Some(format!("seen via {where_seen}")),
+                                    false,
+                                );
+                                self.toast(
+                                    format!(
+                                        "HOME COUNTRY EXPOSED — {} via {where_seen}",
+                                        finding.name
+                                    ),
+                                    Tone::Alert,
+                                );
+                            } else {
+                                self.home_alarm = None;
+                                self.toast(format!("Leak scan: {:?}", report.verdict), tone);
+                            }
                             self.report = Some(report);
                         }
                         Err(error) => self.toast(format!("Leak scan failed: {error}"), Tone::Alert),
@@ -677,6 +775,9 @@ impl AegisApp {
             )
             .show(ctx, |ui| {
                 let strip_rect = ui.max_rect();
+                let width = ui.available_width();
+                let tight = width < 1200.0;
+                let very_tight = width < 980.0;
                 ui.horizontal_centered(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
@@ -696,23 +797,36 @@ impl AegisApp {
                     ui.add_space(18.0);
                     let protection = self.protection();
                     widgets::chip(ui, protection.tone(), protection.label());
-                    if self.settings.allow_network {
-                        widgets::chip(ui, Tone::Warn, "egress open");
-                    } else {
-                        widgets::chip(ui, Tone::Ok, "local only");
+                    if self.home_alarm.is_some() {
+                        widgets::chip(ui, Tone::Alert, "home leak");
                     }
-                    widgets::chip(ui, Tone::Info, "no telemetry");
+                    if !tight {
+                        if self.settings.allow_network {
+                            widgets::chip(ui, Tone::Warn, "egress open");
+                        } else {
+                            widgets::chip(ui, Tone::Ok, "local only");
+                        }
+                        widgets::chip(ui, Tone::Info, "no telemetry");
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let clock = chrono::Local::now().format("%H:%M:%S").to_string();
-                        ui.label(
-                            egui::RichText::new(clock)
-                                .font(theme::mono(14.0))
-                                .color(theme::TEXT),
-                        );
-                        ui.add_space(12.0);
-                        widgets::chip(ui, Tone::Muted, &format!("{} MB", system::self_memory_mb()));
-                        ui.add_space(8.0);
+                        if !very_tight {
+                            let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+                            ui.label(
+                                egui::RichText::new(clock)
+                                    .font(theme::mono(14.0))
+                                    .color(theme::TEXT),
+                            );
+                            ui.add_space(12.0);
+                        }
+                        if !tight {
+                            widgets::chip(
+                                ui,
+                                Tone::Muted,
+                                &format!("{} MB", system::self_memory_mb()),
+                            );
+                            ui.add_space(8.0);
+                        }
                         if ui.selectable_label(!self.animated, " FX ").clicked() {
                             self.animated = !self.animated;
                             self.toast(
@@ -753,11 +867,13 @@ impl AegisApp {
                                 theme::CYAN.linear_multiply(0.7),
                             );
                             ui.add_space(12.0);
-                            ui.label(
-                                egui::RichText::new("Ctrl K")
-                                    .font(theme::font("mono", 10.0))
-                                    .color(theme::text_faint()),
-                            );
+                            if !tight {
+                                ui.label(
+                                    egui::RichText::new("Ctrl K")
+                                        .font(theme::font("mono", 10.0))
+                                        .color(theme::text_faint()),
+                                );
+                            }
                         }
                     });
                 });
@@ -785,8 +901,13 @@ impl AegisApp {
     }
 
     fn nav(&mut self, ctx: &egui::Context) {
+        let nav_width = if ctx.screen_rect().width() < 1024.0 {
+            176.0
+        } else {
+            214.0
+        };
         egui::SidePanel::left("nav")
-            .exact_width(214.0)
+            .exact_width(nav_width)
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -794,14 +915,24 @@ impl AegisApp {
                     .inner_margin(egui::Margin::symmetric(12.0, 14.0)),
             )
             .show(ctx, |ui| {
-                theme::section_label(ui, "console");
-                ui.add_space(6.0);
-                for (screen, label, glyph) in Screen::ALL {
-                    if widgets::nav_item(ui, label, glyph, self.screen == screen).clicked() {
-                        self.goto(screen);
-                    }
-                    ui.add_space(3.0);
-                }
+                // Reserve room for the pinned footer so the item list scrolls instead
+                // of colliding with it on short windows.
+                let footer_h = 52.0;
+                let list_h = (ui.available_height() - footer_h).max(70.0);
+                egui::ScrollArea::vertical()
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        theme::section_label(ui, "console");
+                        ui.add_space(6.0);
+                        for (screen, label, glyph) in Screen::ALL {
+                            if widgets::nav_item(ui, label, glyph, self.screen == screen).clicked()
+                            {
+                                self.goto(screen);
+                            }
+                            ui.add_space(3.0);
+                        }
+                    });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     let chain = if self.audit.chain_valid() {
                         "chain intact"
@@ -834,8 +965,9 @@ impl AegisApp {
     }
 
     fn log_panel(&mut self, ctx: &egui::Context) {
+        let height = (ctx.screen_rect().height() * 0.17).clamp(96.0, 150.0);
         egui::TopBottomPanel::bottom("log")
-            .exact_height(138.0)
+            .exact_height(height)
             .frame(
                 egui::Frame::none()
                     .fill(theme::glass(8))
@@ -955,6 +1087,7 @@ impl AegisApp {
             )
             .show(ctx, |ui| {
                 let panel = ui.max_rect();
+                self.home_alarm_banner(ui);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.screen {

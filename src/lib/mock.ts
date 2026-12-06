@@ -49,6 +49,8 @@ let settings: Settings = {
   ipv6EchoUrl: "https://api64.ipify.org?format=json",
   dnsEchoUrl: "https://edns.ip-api.com/json",
   ntpServer: "pool.ntp.org",
+  homeCountry: null,
+  geoEchoUrl: "https://ipwho.is/",
 };
 let armed = false;
 let shieldSince: string | null = null;
@@ -215,6 +217,7 @@ function leakReport(): LeakReport {
       { id: "timezone", label: "Timezone target", value: `${region.timezone} · UTC${region.utcOffsetMinutes >= 0 ? "+" : "-"}${String(Math.floor(Math.abs(region.utcOffsetMinutes) / 60)).padStart(2, "0")}:${String(Math.abs(region.utcOffsetMinutes) % 60).padStart(2, "0")}`, state: "simulated", detail: "Preview only — this build never changes system settings." },
       { id: "clock", label: "Clock drift", value: "Not measured", state: "unsupported", detail: "An NTP probe is required; it ships with Feature 2." },
     ],
+    homeCountry: null,
   };
 }
 

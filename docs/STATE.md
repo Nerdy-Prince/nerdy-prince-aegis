@@ -9,7 +9,7 @@ Keep this file current. Everything needed to continue the project lives here or 
   X `Nerdy_Prince1`.
 - **Repo (private):** `github.com/Nerdy-Prince/nerdy-prince-aegis`
 - **Workspace path:** `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-- **Version:** workspace `0.3.0` (tag `v0.3.0`).
+- **Version:** workspace `0.4.0` (tag `v0.4.0`).
 - **Design:** purple cyberpunk **glass** (no vintage/radio symbols). Identity = violet
   `#a970ff` + magenta; **cyan `#2ae8ff` = confirmed safety only**; amber = warning;
   red = danger. Monospace "telegraph" telemetry. Fonts: Rajdhani + Space Mono (bundled).
@@ -19,7 +19,7 @@ Keep this file current. Everything needed to continue the project lives here or 
 | Member | What | Stack | Memory |
 |--------|------|-------|--------|
 | `app/` | **Current shell** `aegis-app`, bin `nerdy-prince-aegis` | pure Rust · egui/eframe **0.29.1** | ~85 MB |
-| `crates/aegis-core/` | Domain: audit chain, clock, regions, report, settings, **proxy**, status | pure Rust, 43 tests | — |
+| `crates/aegis-core/` | Domain: audit chain, clock, regions, countries, report, settings, **proxy**, status | pure Rust, 49 tests | — |
 | `src-tauri/` | **Legacy** Tauri/WebKit shell (kept for reference) | Tauri 2 | ~300 MB |
 
 ## Build / run / verify
@@ -53,7 +53,8 @@ libxinerama-dev libgl1-mesa-dev libwayland-dev libasound2-dev pkg-config`.
   settings persistence, strip/nav/log/toasts, palette dispatch.
 - `app/src/screens.rs` — command / tunnel / identity / proof / audit / doors + palette.
 - `app/src/probe.rs` — reachability (SOCKS5/HTTP‑CONNECT by hand), leak scan
-  (direct vs proxied IP, IPv6, DNS via edns, SNTP + HTTP‑Date drift), `base64`.
+  (direct vs proxied IP, IPv6, DNS via edns, SNTP + HTTP‑Date drift), **geo country lookup
+  + home‑country exposure**, `base64`.
 - `app/src/procscan.rs` — `/proc` → processes grouped into **families** (root + all
   descendants, merged by app‑specific install dir; sub‑dir helpers merge upward; generic
   system dirs never merge). `--scan` prints them. Has tests.
@@ -66,16 +67,37 @@ libxinerama-dev libgl1-mesa-dev libwayland-dev libasound2-dev pkg-config`.
 - Linux release: **85 MB RSS idle**, 11 MB binary, fast cold start.
 - `--selftest` really detects: direct IP `63.245.219.71`, an **IPv6 leak**
   (`2a00:8c40:…`), and a **+150 min timezone mismatch** (system UTC+03:30 vs Amsterdam).
-- Release `v0.3.0` (private) assets: `…_amd64.deb`, `…_linux-x86_64.tar.gz`,
+- Release `v0.4.0` (private) assets: `…_amd64.deb`, `…_linux-x86_64.tar.gz`,
   `…_windows-x64.zip`, `…_macos-universal.zip`.
 - CI: `.github/workflows/ci.yml` (domain · supply-chain · ui · shell · **app**) and
-  `release.yml` (3‑OS matrix → softprops release with `docs/RELEASE_NOTES_v0.3.0.md`).
+  `release.yml` (3‑OS matrix → softprops release with `docs/RELEASE_NOTES_v0.4.0.md`).
   Packaging scripts must be invoked via `bash …` (exec bit is not reliable on macOS).
 - Supply chain (`deny.toml`): path deps carry a `version` (no wildcards); `[licenses] private = true`
   skips our `publish = false` crates; allows `BSL-1.0`, `CDLA-Permissive-2.0`, `LicenseRef-UFL-1.0`;
   `chrono`/`chrono-tz` unmaintained advisories are documented in `[advisories] ignore` (no CVE).
 
-## Current task — shipped in v0.3.0
+## Shipped in v0.4.0 — home-country alarm
+
+**User: pick the country you are physically in; alarm separately when any trace of it leaks.**
+- Core: new `countries` module (72 selectable countries; `flag()` builds the emoji from the ISO
+  code; `label()`). `Settings.home_country: Option<String>` (validated) + `geo_echo_url`
+  (default `https://ipwho.is/`). `report::HomeCountryFinding` + `LeakReport.home_country`.
+- `probe::leak_scan`: when a home country is set, resolves the country of the **direct IP**,
+  **exit IP** and **IPv6** via a geo endpoint (field‑name tolerant). Adds a `home_country` check
+  row (`… EXPOSED` / `not seen` / `unconfirmed` — never a fake green) and the finding.
+- Shell: a pulsing **red banner on every screen** (painted flag + name + where seen), a **HOME LEAK**
+  strip chip, a distinct **Alert** audit line, and a **DISMISS / RE‑SCAN** pair. Flag is painted
+  natively (`paint::flag`) — colour‑emoji flags do not rasterise in egui.
+- Verified live on this machine: set home country = Germany (the real direct IP geo), ran the scan →
+  banner “HOME‑COUNTRY EXPOSURE — Germany is still visible · seen via direct IP, IPv6”, audit line,
+  and DISMISS/matrix row all correct.
+- **Responsive layout fix** (user: “when the app shrinks the design breaks”). Added a `two_col!`
+  macro so every two‑column screen stacks into one below 1000 px; the top strip drops secondary
+  chips when tight; nav list scrolls under a pinned footer; log panel scales with height; palette
+  and text fields clamp to available width. Min window lowered to **720×520**. Verified via X11
+  resize + screenshots on all screens at 720×520 and 1500×940 — no overlap.
+
+
 
 **A. Interactivity/feedback (user complaint: “buttons do nothing, no effects”).**
 Diagnosis: normal buttons fire; the problem was hold‑to‑confirm everywhere + zero feedback.

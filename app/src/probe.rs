@@ -8,8 +8,8 @@ use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aegis_core::{
-    clock, regions,
-    report::{CheckState, LeakCheck, LeakReport, Verdict},
+    clock, countries, regions,
+    report::{CheckState, HomeCountryFinding, LeakCheck, LeakReport, Verdict},
     ProxyProfile, Settings,
 };
 
@@ -263,6 +263,51 @@ fn looks_like_ip(value: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
 }
 
+/// A country resolved from an IP, used for home-country awareness.
+#[derive(Clone, Debug)]
+struct Geo {
+    code: String,
+}
+
+fn json_str(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        value
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+/// Parse a geolocation response, tolerating the common field spellings.
+fn geo_lookup(agent: &ureq::Agent, url: &str) -> Option<Geo> {
+    let body = fetch(agent, url).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let code = json_str(
+        &value,
+        &["country_code", "countryCode", "country_iso", "countryISO"],
+    )
+    .or_else(|| json_str(&value, &["country"]).filter(|text| text.len() == 2))?
+    .to_ascii_uppercase();
+    Some(Geo { code })
+}
+
+/// Resolve a specific IP when possible, otherwise the caller's own country.
+fn geo_for(agent: &ureq::Agent, base: &str, ip: Option<&str>) -> Option<Geo> {
+    if let Some(ip) = ip.filter(|ip| looks_like_ip(ip)) {
+        let url = if base.ends_with('/') {
+            format!("{base}{ip}")
+        } else {
+            format!("{base}/{ip}")
+        };
+        if let Some(geo) = geo_lookup(agent, &url) {
+            return Some(geo);
+        }
+    }
+    geo_lookup(agent, base)
+}
+
 /// Run the full leak scan. Opens real connections through the configured proxy.
 pub fn leak_scan(settings: &Settings) -> LeakReport {
     let timeout = Duration::from_secs(8);
@@ -441,6 +486,97 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
                 .to_owned(),
     });
 
+    // ---- home-country exposure: its own, higher-severity alarm --------------------
+    let home = settings
+        .home_country
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .and_then(countries::find);
+
+    let mut geo_checked = false;
+    let mut seen_in: Vec<String> = Vec::new();
+    if let Some(home) = &home {
+        let base = settings.geo_echo_url.trim();
+        let direct_agent = agent(None, timeout);
+        let proxy_agent = agent(Some(proxy), timeout);
+        let mut note = |label: &str, geo: Option<Geo>| {
+            if let Some(geo) = geo {
+                geo_checked = true;
+                if geo.code.eq_ignore_ascii_case(&home.code) && !seen_in.iter().any(|s| s == label)
+                {
+                    seen_in.push(label.to_owned());
+                }
+            }
+        };
+        note(
+            "direct IP",
+            geo_for(&direct_agent, base, direct.as_deref().ok()),
+        );
+        note(
+            "exit IP",
+            geo_for(&proxy_agent, base, proxied.as_deref().ok()),
+        );
+        if ipv6_state == CheckState::Attention {
+            note("IPv6", geo_for(&direct_agent, base, ipv6.as_deref().ok()));
+        }
+    }
+
+    let home_finding = if let Some(home) = &home {
+        let (state, value, detail) = if !seen_in.is_empty() {
+            (
+                CheckState::Attention,
+                format!("{} {} EXPOSED", home.flag, home.name),
+                format!(
+                    "Your home country is still visible through {} — this defeats the point of the tunnel.",
+                    seen_in.join(", ")
+                ),
+            )
+        } else if geo_checked {
+            (
+                CheckState::Verified,
+                format!("{} {} not seen", home.flag, home.name),
+                format!("No probe pointed back at {}.", home.name),
+            )
+        } else {
+            (
+                CheckState::Unverified,
+                format!("{} {} unconfirmed", home.flag, home.name),
+                "The geolocation endpoint was unreachable, so exposure could not be confirmed."
+                    .to_owned(),
+            )
+        };
+        checks.insert(
+            1,
+            LeakCheck {
+                id: "home_country".to_owned(),
+                label: format!("Home country ({})", home.code),
+                value,
+                state,
+                detail,
+            },
+        );
+        (!seen_in.is_empty()).then(|| HomeCountryFinding {
+            code: home.code.clone(),
+            name: home.name.clone(),
+            flag: home.flag.clone(),
+            seen_in: seen_in.clone(),
+        })
+    } else {
+        checks.insert(
+            1,
+            LeakCheck {
+                id: "home_country".to_owned(),
+                label: "Home country".to_owned(),
+                value: "not set".to_owned(),
+                state: CheckState::Unverified,
+                detail: "Set the country you are physically in to arm the exposure alarm."
+                    .to_owned(),
+            },
+        );
+        None
+    };
+
     let verdict = if checks.iter().any(|c| c.state == CheckState::Attention) {
         Verdict::Attention
     } else if checks
@@ -458,6 +594,7 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         simulated: false,
         verdict,
         checks,
+        home_country: home_finding,
     }
 }
 

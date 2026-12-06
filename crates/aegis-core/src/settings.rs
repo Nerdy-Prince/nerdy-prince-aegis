@@ -20,6 +20,8 @@ pub const DEFAULT_IPV6_ECHO: &str = "https://api6.ipify.org";
 pub const DEFAULT_DNS_ECHO: &str = "https://edns.ip-api.com/json";
 /// Default NTP server for clock-drift measurement.
 pub const DEFAULT_NTP: &str = "time.cloudflare.com";
+/// Default geolocation endpoint used for home-country awareness.
+pub const DEFAULT_GEO_ECHO: &str = "https://ipwho.is/";
 
 fn default_ip_echo() -> String {
     DEFAULT_IP_ECHO.to_owned()
@@ -32,6 +34,9 @@ fn default_dns_echo() -> String {
 }
 fn default_ntp() -> String {
     DEFAULT_NTP.to_owned()
+}
+fn default_geo_echo() -> String {
+    DEFAULT_GEO_ECHO.to_owned()
 }
 
 /// Persisted settings. Unknown/new fields default so older files keep loading.
@@ -59,6 +64,13 @@ pub struct Settings {
     /// NTP server for clock-drift measurement.
     #[serde(default = "default_ntp")]
     pub ntp_server: String,
+    /// The country the user is physically in. When set, any probe that still points back
+    /// at it raises a dedicated alarm, separate from the ordinary leak checks.
+    #[serde(default)]
+    pub home_country: Option<String>,
+    /// Endpoint that resolves the country of an IP, used for home-country awareness.
+    #[serde(default = "default_geo_echo")]
+    pub geo_echo_url: String,
 }
 
 impl Default for Settings {
@@ -71,6 +83,8 @@ impl Default for Settings {
             ipv6_echo_url: default_ipv6_echo(),
             dns_echo_url: default_dns_echo(),
             ntp_server: default_ntp(),
+            home_country: None,
+            geo_echo_url: default_geo_echo(),
         }
     }
 }
@@ -87,6 +101,13 @@ impl Settings {
                 "Unknown exit region: {}",
                 self.target_region
             )));
+        }
+        if let Some(code) = &self.home_country {
+            if !code.trim().is_empty() && crate::countries::find(code).is_none() {
+                return Err(CoreError::validation(format!(
+                    "Unknown home country: {code}"
+                )));
+            }
         }
         self.proxy.validated()?;
         Ok(self)
@@ -191,6 +212,20 @@ mod tests {
         }
         .validated()
         .is_err());
+    }
+
+    #[test]
+    fn home_country_must_be_known() {
+        let ok = Settings {
+            home_country: Some("ir".to_owned()),
+            ..Default::default()
+        };
+        assert!(ok.validated().is_ok());
+        let bad = Settings {
+            home_country: Some("zz".to_owned()),
+            ..Default::default()
+        };
+        assert!(bad.validated().is_err());
     }
 
     #[test]
