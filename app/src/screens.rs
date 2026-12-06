@@ -1367,14 +1367,24 @@ pub fn doors(app: &mut AegisApp, ui: &mut egui::Ui) {
 
     ui.add_space(12.0);
     card(ui, "about", Tone::Info, |ui| {
-        ui.label(
-            egui::RichText::new("Nerdy Prince Aegis")
-                .font(theme::display(22.0))
-                .color(theme::TEXT),
-        );
-        ui.label(egui::RichText::new("A local-first command center for network identity, time and app scopes. Pure-Rust shell — no web engine, no telemetry, no remote code.").font(theme::mono(11.0)).color(theme::text_dim()));
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("NERDY PRINCE")
+                    .font(theme::display(24.0))
+                    .color(theme::TEXT),
+            );
+            ui.label(
+                egui::RichText::new("AEGIS")
+                    .font(theme::display(24.0))
+                    .color(theme::VIOLET_HI),
+            );
+        });
+        ui.label(egui::RichText::new("by Nerdy Prince — a local-first command center for network identity, time and app scopes. Pure-Rust shell: no web engine, no telemetry, no remote code.").font(theme::mono(11.0)).color(theme::text_dim()));
         ui.add_space(6.0);
-        hint(ui, "github.com/Nerdy-Prince · x.com/Nerdy_Prince1");
+        hint(
+            ui,
+            "crafted by Nerdy Prince · github.com/Nerdy-Prince · x.com/Nerdy_Prince1",
+        );
     });
 }
 

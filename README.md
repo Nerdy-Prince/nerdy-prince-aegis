@@ -1,5 +1,11 @@
 # Nerdy Prince Aegis
 
+**by [Nerdy Prince](https://github.com/Nerdy-Prince) · [github.com/Nerdy-Prince/nerdy-prince-aegis](https://github.com/Nerdy-Prince/nerdy-prince-aegis) · [X @Nerdy_Prince1](https://x.com/Nerdy_Prince1)**
+
+[![latest release](https://img.shields.io/github/v/release/Nerdy-Prince/nerdy-prince-aegis?label=release&color=7c3aed)](https://github.com/Nerdy-Prince/nerdy-prince-aegis/releases)
+[![license](https://img.shields.io/badge/license-MIT-7c3aed)](LICENSE)
+[![pure rust](https://img.shields.io/badge/shell-pure%20rust-7c3aed)](#)
+
 A local-first desktop command center for people living under sanctions and network
 discrimination. It keeps your **network path, clock, timezone, and per-app scope** in
 agreement — so services see one coherent identity — while making every claim it makes
@@ -12,11 +18,13 @@ verifiable and every action auditable.
 HUD. Red is identity and energy, brass is authority and craft, **cyan is confirmed safety
 only**. The tone is theatrical, never mocking.
 
-> **Status (v0.2 “Aegis Core”):** the shell was rewritten as a **pure‑Rust egui app** (no web
+> **Status (v0.4.1):** the shell is a **pure‑Rust egui app** (no web
 > engine): ~85 MB RSS idle instead of ~300 MB, and it performs **real** reachability and
-> IP‑leak probes. The design is now **purple cyberpunk glass**. The previous Tauri/WebKit
-> shell remains in `src-tauri/` as a legacy reference. Features 1–3 are on the roadmap
-> behind a documented contract; nothing is claimed safe by default.
+> IP‑leak probes. The design is **purple cyberpunk glass**. `v0.4.1` is a patch release:
+> it **fixes the small-window layout bug** shipped in `v0.4.0`/`v0.3.0` (two-column screens,
+> top strip and the navigation footer used to overlap when the window was made small).
+> The previous Tauri/WebKit shell remains in `src-tauri/` as a legacy reference. Features
+> 1–3 are on the roadmap behind a documented contract; nothing is claimed safe by default.
 
 ## Two shells
 
@@ -182,6 +190,16 @@ verification and append-freeze on tampering · `cargo-deny` in CI. Full model in
 
 ## Brand
 
+**Nerdy Prince Aegis** — designed, built, and maintained by **Nerdy Prince**.
+
+- GitHub: [@Nerdy-Prince](https://github.com/Nerdy-Prince) · [nerdy-prince-aegis](https://github.com/Nerdy-Prince/nerdy-prince-aegis)
+- X / Twitter: [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)
+
 “Nerdy Prince” and the Aegis monogram are original. No existing character, logo, or
 artwork is copied. Built to be useful in Iran, China, Russia, and everywhere people are
 blocked by geography rather than merit.
+
+---
+
+**Nerdy Prince Aegis** · crafted by **[Nerdy Prince](https://github.com/Nerdy-Prince)** ·
+[GitHub](https://github.com/Nerdy-Prince/nerdy-prince-aegis) · [X @Nerdy_Prince1](https://x.com/Nerdy_Prince1)

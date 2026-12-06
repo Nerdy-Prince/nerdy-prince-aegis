@@ -7,9 +7,9 @@ Keep this file current. Everything needed to continue the project lives here or 
 - **Product:** Nerdy Prince Aegis — local-first identity/tunnel command center for people
   under network discrimination (Iran/China/Russia). GitHub `Nerdy-Prince`,
   X `Nerdy_Prince1`.
-- **Repo (private):** `github.com/Nerdy-Prince/nerdy-prince-aegis`
+- **Repo (public):** `github.com/Nerdy-Prince/nerdy-prince-aegis`
 - **Workspace path:** `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-- **Version:** workspace `0.4.0` (tag `v0.4.0`).
+- **Version:** workspace `0.4.1` (tag `v0.4.1`).
 - **Design:** purple cyberpunk **glass** (no vintage/radio symbols). Identity = violet
   `#a970ff` + magenta; **cyan `#2ae8ff` = confirmed safety only**; amber = warning;
   red = danger. Monospace "telegraph" telemetry. Fonts: Rajdhani + Space Mono (bundled).
@@ -67,16 +67,17 @@ libxinerama-dev libgl1-mesa-dev libwayland-dev libasound2-dev pkg-config`.
 - Linux release: **85 MB RSS idle**, 11 MB binary, fast cold start.
 - `--selftest` really detects: direct IP `63.245.219.71`, an **IPv6 leak**
   (`2a00:8c40:…`), and a **+150 min timezone mismatch** (system UTC+03:30 vs Amsterdam).
-- Release `v0.4.0` (private) assets: `…_amd64.deb`, `…_linux-x86_64.tar.gz`,
-  `…_windows-x64.zip`, `…_macos-universal.zip`.
+- Release `v0.4.1` (public) assets: `…_amd64.deb`, `…_linux-x86_64.tar.gz`,
+  `…_windows-x64.zip`, `…_macos-universal.zip` (supersedes `v0.4.0`, whose small-window
+  layout was broken).
 - CI: `.github/workflows/ci.yml` (domain · supply-chain · ui · shell · **app**) and
-  `release.yml` (3‑OS matrix → softprops release with `docs/RELEASE_NOTES_v0.4.0.md`).
+  `release.yml` (3‑OS matrix → softprops release with `docs/RELEASE_NOTES_v0.4.1.md`).
   Packaging scripts must be invoked via `bash …` (exec bit is not reliable on macOS).
 - Supply chain (`deny.toml`): path deps carry a `version` (no wildcards); `[licenses] private = true`
   skips our `publish = false` crates; allows `BSL-1.0`, `CDLA-Permissive-2.0`, `LicenseRef-UFL-1.0`;
   `chrono`/`chrono-tz` unmaintained advisories are documented in `[advisories] ignore` (no CVE).
 
-## Shipped in v0.4.0 — home-country alarm
+## Shipped in v0.4.0–v0.4.1 — home-country alarm + responsive layout
 
 **User: pick the country you are physically in; alarm separately when any trace of it leaks.**
 - Core: new `countries` module (72 selectable countries; `flag()` builds the emoji from the ISO
