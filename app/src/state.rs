@@ -915,12 +915,44 @@ impl AegisApp {
                     .inner_margin(egui::Margin::symmetric(12.0, 14.0)),
             )
             .show(ctx, |ui| {
-                // Reserve room for the pinned footer so the item list scrolls instead
-                // of colliding with it on short windows.
-                let footer_h = 52.0;
-                let list_h = (ui.available_height() - footer_h).max(70.0);
+                // A nested bottom panel reserves the footer's space first, so the
+                // scrolling item list can never overflow into it on short windows.
+                egui::TopBottomPanel::bottom("nav_footer")
+                    .exact_height(66.0)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::none())
+                    .show_inside(ui, |ui| {
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                            let chain = if self.audit.chain_valid() {
+                                "chain intact"
+                            } else {
+                                "chain broken"
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("journal · {chain}"))
+                                    .font(theme::font("mono", 9.0))
+                                    .color(if self.audit.chain_valid() {
+                                        theme::CYAN
+                                    } else {
+                                        theme::RED
+                                    }),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new("pure rust · no webview")
+                                    .font(theme::font("mono", 9.0))
+                                    .color(theme::text_faint()),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new(format!("NPA · v{}", aegis_core::APP_VERSION))
+                                    .font(theme::font("mono", 9.0))
+                                    .color(theme::text_faint()),
+                            );
+                        });
+                    });
+
                 egui::ScrollArea::vertical()
-                    .max_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         theme::section_label(ui, "console");
@@ -933,34 +965,6 @@ impl AegisApp {
                             ui.add_space(3.0);
                         }
                     });
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    let chain = if self.audit.chain_valid() {
-                        "chain intact"
-                    } else {
-                        "chain broken"
-                    };
-                    ui.label(
-                        egui::RichText::new(format!("journal · {chain}"))
-                            .font(theme::font("mono", 9.0))
-                            .color(if self.audit.chain_valid() {
-                                theme::CYAN
-                            } else {
-                                theme::RED
-                            }),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("pure rust · no webview")
-                            .font(theme::font("mono", 9.0))
-                            .color(theme::text_faint()),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!("NPA · v{}", aegis_core::APP_VERSION))
-                            .font(theme::font("mono", 9.0))
-                            .color(theme::text_faint()),
-                    );
-                });
             });
     }
 
