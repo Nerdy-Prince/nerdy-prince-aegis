@@ -593,6 +593,40 @@ pub fn banner(ui: &mut Ui, tone: Tone, title: &str, body: &str) {
         });
 }
 
+/// A quiet, clickable link label. Returns `true` when clicked.
+///
+/// Only `http(s)` targets are honoured by the caller; call [`crate::brand::open`].
+pub fn link(ui: &mut Ui, text: &str, url: &str) -> bool {
+    let font = theme::font("mono", 11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, theme::TEXT);
+    let size = galley.size();
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response
+        .clone()
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    let painter = ui.painter();
+    let color = lerp_color(theme::BRAND_HI, theme::TEXT, hover);
+    painter.galley(rect.min, galley, color);
+    let underline = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.bottom() - 1.0),
+        egui::pos2(rect.right(), rect.bottom()),
+    );
+    painter.rect_filled(
+        underline,
+        Rounding::same(0.5_f32),
+        color.linear_multiply(0.5 + hover * 0.5),
+    );
+    if hover > 0.01 {
+        ui.ctx().request_repaint();
+    }
+    response.on_hover_text(url).clicked()
+}
+
 /// A left-aligned navigation entry with animated hover/active states.
 pub fn nav_item(ui: &mut Ui, label: &str, glyph: &str, active: bool) -> Response {
     let width = ui.available_width();

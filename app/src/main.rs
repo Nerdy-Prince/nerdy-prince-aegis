@@ -1,5 +1,6 @@
 //! Nerdy Prince Aegis — lightweight pure-Rust desktop shell.
 
+mod brand;
 mod detect;
 mod paint;
 mod probe;

@@ -1852,11 +1852,36 @@ pub fn settings(app: &mut AegisApp, ui: &mut egui::Ui) {
             );
         });
         ui.label(egui::RichText::new("By Nerdy Prince — a local-first command center for network identity, time and app scopes. Pure-Rust shell: no web engine, no telemetry, no remote code.").font(theme::mono(11.0)).color(theme::text_dim()));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("crafted by Nerdy Prince ·")
+                    .font(theme::mono(11.0))
+                    .color(theme::text_faint()),
+            );
+            if widgets::link(ui, "GitHub", crate::brand::GITHUB_URL) {
+                crate::brand::open_checked(crate::brand::GITHUB_URL);
+            }
+            ui.label(
+                egui::RichText::new("·")
+                    .font(theme::mono(11.0))
+                    .color(theme::text_faint()),
+            );
+            if widgets::link(ui, crate::brand::X_HANDLE, crate::brand::X_URL) {
+                crate::brand::open_checked(crate::brand::X_URL);
+            }
+        });
         ui.add_space(6.0);
-        hint(
-            ui,
-            "crafted by Nerdy Prince · github.com/Nerdy-Prince · x.com/Nerdy_Prince1",
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("repository:")
+                    .font(theme::mono(11.0))
+                    .color(theme::text_faint()),
+            );
+            if widgets::link(ui, crate::brand::REPO_LABEL, crate::brand::REPO_URL) {
+                crate::brand::open_checked(crate::brand::REPO_URL);
+            }
+        });
     });
 }
 

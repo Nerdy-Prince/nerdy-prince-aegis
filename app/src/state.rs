@@ -907,17 +907,33 @@ impl AegisApp {
                 let tight = width < 1180.0;
                 let very_tight = width < 940.0;
                 ui.horizontal_centered(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-                    paint::shield_glyph(ui.painter(), rect.center(), 26.0, theme::BRAND);
+                    // The mark is a link to the repository: click the shield or the name.
+                    let (mark_rect, mark_resp) =
+                        ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                    mark_resp
+                        .clone()
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    paint::shield_glyph(ui.painter(), mark_rect.center(), 26.0, theme::BRAND);
+                    if mark_resp.on_hover_text(crate::brand::REPO_URL).clicked() {
+                        crate::brand::open_checked(crate::brand::REPO_URL);
+                    }
                     ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("AEGIS")
-                            .font(theme::display(18.0))
-                            .color(theme::TEXT),
+                    let name_resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("AEGIS")
+                                .font(theme::display(18.0))
+                                .color(theme::TEXT),
+                        )
+                        .sense(egui::Sense::click()),
                     );
+                    name_resp
+                        .clone()
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if name_resp.on_hover_text(crate::brand::REPO_URL).clicked() {
+                        crate::brand::open_checked(crate::brand::REPO_URL);
+                    }
                     ui.label(
-                        egui::RichText::new("by Nerdy Prince")
+                        egui::RichText::new(format!("by {}", crate::brand::AUTHOR))
                             .font(theme::font("mono", 10.0))
                             .color(theme::text_faint()),
                     );
@@ -1039,7 +1055,7 @@ impl AegisApp {
             )
             .show(ctx, |ui| {
                 egui::TopBottomPanel::bottom("nav_footer")
-                    .exact_height(70.0)
+                    .exact_height(92.0)
                     .show_separator_line(false)
                     .frame(egui::Frame::none())
                     .show_inside(ui, |ui| {
@@ -1070,6 +1086,14 @@ impl AegisApp {
                                     .font(theme::font("mono", 9.0))
                                     .color(theme::text_faint()),
                             );
+                            ui.add_space(5.0);
+                            if widgets::link(
+                                ui,
+                                "github.com/Nerdy-Prince",
+                                crate::brand::GITHUB_URL,
+                            ) {
+                                crate::brand::open_checked(crate::brand::GITHUB_URL);
+                            }
                         });
                     });
 
