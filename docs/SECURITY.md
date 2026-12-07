@@ -53,23 +53,46 @@
 - Future: optional HMAC with a keychain-held key for stronger tamper evidence, plus
   signed export bundles.
 
-## 5. "Zero leak" honesty matrix
+## 5. Network surface (v0.6.0)
+
+Aegis opens real sockets only after the user grants **network egress** with a deliberate
+hold, and every run is audited. The endpoints are user-editable and validated:
+
+- **IP / IPv6 / DNS echo, geolocation, reputation, RDAP, NTP** — each must be an
+  `http(s)://` URL with a host (or, for NTP, a plain host/IP). `file:`, `gopher:` and
+  control characters are rejected at validation time.
+- **Reputation** defaults to `http://ip-api.com/json/` (its free tier has **no** HTTPS
+  endpoint). This request carries **no secrets** — only a public IP being looked up — and
+  the app labels the endpoint as editable, so a user who does not want it can point it
+  anywhere or at nothing.
+- **RDAP** queries the five RIRs to read the *registered* country/owner of the exit.
+- The **exit-quality** and **smart-mode** verdicts are *estimates from measured signals*,
+  and every note says so. They are never presented as a guarantee.
+
+## 6. "Zero leak" honesty matrix
 
 The app reports facts, not slogans.
 
-| Check | P6 method | Honest state |
-|-------|-----------|--------------|
-| Egress IPv4/IPv6 | DNS + HTTP echo probes through and around the tunnel | Verified / Unverified / Unsupported |
-| DNS | Forced resolver through tunnel; query TS resolution test | Verified / Unverified |
-| WebRTC | Browser policy guidance + test page; shell cannot control every browser | Unsupported where not enforceable |
-| Timezone | System API compare, DST-aware | Verified / Unverified |
-| Clock drift | NTP probe; requires network consent | Verified / Unknown |
-| Per-app scope | WFP / cgroups / Network Extension | Verified / Unsupported with reason |
+| Check | Method | Honest state |
+|-------|--------|--------------|
+| Egress IPv4/IPv6 | HTTP echo probes through and around the tunnel | Verified / Unverified / Attention |
+| IPv6 escape | Direct IPv6 echo reachability | Attention when reachable |
+| DNS | Resolver identity through and around the tunnel | Verified / Attention / Unverified |
+| Timezone | System API compare, DST-aware | Verified / Attention |
+| Clock drift | SNTP, with an HTTP `Date` fallback | Verified / Unverified |
+| Exit quality | Reputation flags + RDAP registered country + owner | Attention when weak |
+| Home country | Every probe that points back home | Alert (its own banner) |
+| WebRTC | Belongs to browsers; the shell states `not applicable` | Unsupported |
+| Per-app scope | Env-based launch + process-family detection | Preview / Unsupported with reason |
 
-**Fail-closed rule:** if the tunnel or kill switch state is unknown, the dashboard shows
-`UNPROTECTED` in red and blocks actions that would create traffic. It never guesses.
+**Baseline rule:** when the system is *already* routed through a tunnel, an equal
+ direct/exit IP is **not** reported as a leak — Aegis says the baseline is tunnelled and
+ lists only the channels it could actually measure. It never invents a leak to look busy.
 
-## 6. Per-OS constraints (planned, not faked)
+**Fail-closed rule:** if the tunnel or kill-switch state is unknown, the dashboard shows
+`NOT PROTECTED` in red and blocks actions that would create traffic. It never guesses.
+
+## 7. Per-OS constraints (planned, not faked)
 
 - **Windows:** WFP filters for per-app tunneling; `tzutil`/registry for timezone;
   elevation via a signed helper or service; WinDivert optional.
@@ -78,7 +101,7 @@ The app reports facts, not slogans.
 - **macOS:** Network Extension (entitlements, notarization), `systemsetup` for time;
   per-app timezone is **not** guaranteed; the UI will say so.
 
-## 7. Supply chain & releases
+## 8. Supply chain & releases
 
 - `cargo-deny` (advisories, licenses, sources), `cargo-audit` in CI.
 - Locked dependency graphs (`Cargo.lock`, `package-lock.json`) committed.
@@ -86,7 +109,7 @@ The app reports facts, not slogans.
 - CI builds on all three OSes; release artifacts are signed/notarized where identities
   are configured. Unsigned local builds are labeled as such in the README.
 
-## 8. Reporting a vulnerability
+## 9. Reporting a vulnerability
 
 Open a private security advisory in the repository (or contact the maintainer directly).
 Never include live credentials, exit-node keys, or personal traffic captures.

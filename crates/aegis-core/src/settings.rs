@@ -8,6 +8,7 @@ use ts_rs::TS;
 
 use crate::{
     error::CoreError,
+    policy::BypassPolicy,
     proxy::ProxyProfile,
     regions::{self, DEFAULT_REGION},
 };
@@ -22,6 +23,13 @@ pub const DEFAULT_DNS_ECHO: &str = "https://edns.ip-api.com/json";
 pub const DEFAULT_NTP: &str = "time.cloudflare.com";
 /// Default geolocation endpoint used for home-country awareness.
 pub const DEFAULT_GEO_ECHO: &str = "https://ipwho.is/";
+/// Default exit-reputation endpoint (proxy/VPN/hosting flags + owner + country).
+///
+/// The free tier of this endpoint is HTTP-only (its HTTPS endpoint requires a paid
+/// key), so Aegis defaults to HTTP for this one, non-sensitive reputation lookup.
+pub const DEFAULT_REPUTATION_ECHO: &str = "http://ip-api.com/json/";
+/// RDAP bootstrap used to read the registered country of an address.
+pub const DEFAULT_RDAP_ECHO: &str = "https://rdap.arin.net/registry/ip/";
 
 fn default_ip_echo() -> String {
     DEFAULT_IP_ECHO.to_owned()
@@ -37,6 +45,52 @@ fn default_ntp() -> String {
 }
 fn default_geo_echo() -> String {
     DEFAULT_GEO_ECHO.to_owned()
+}
+fn default_reputation_echo() -> String {
+    DEFAULT_REPUTATION_ECHO.to_owned()
+}
+fn default_rdap_echo() -> String {
+    DEFAULT_RDAP_ECHO.to_owned()
+}
+
+/// How often the auto-guard re-runs its check while the app stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum GuardInterval {
+    /// Only once, at launch.
+    Launch,
+    /// Every 5 minutes.
+    FiveMinutes,
+    /// Every 15 minutes.
+    #[default]
+    FifteenMinutes,
+    /// Every hour.
+    Hourly,
+}
+
+impl GuardInterval {
+    /// Seconds between runs; `None` for launch-only.
+    #[must_use]
+    pub const fn seconds(self) -> Option<u64> {
+        match self {
+            Self::Launch => None,
+            Self::FiveMinutes => Some(300),
+            Self::FifteenMinutes => Some(900),
+            Self::Hourly => Some(3600),
+        }
+    }
+
+    /// Human label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Launch => "at launch only",
+            Self::FiveMinutes => "every 5 minutes",
+            Self::FifteenMinutes => "every 15 minutes",
+            Self::Hourly => "every hour",
+        }
+    }
 }
 
 /// Persisted settings. Unknown/new fields default so older files keep loading.
@@ -71,10 +125,29 @@ pub struct Settings {
     /// Endpoint that resolves the country of an IP, used for home-country awareness.
     #[serde(default = "default_geo_echo")]
     pub geo_echo_url: String,
+    /// Endpoint that reports reputation flags (proxy/VPN/hosting) and the network owner.
+    #[serde(default = "default_reputation_echo")]
+    pub reputation_echo_url: String,
+    /// RDAP bootstrap used to read an address's registered country.
+    #[serde(default = "default_rdap_echo")]
+    pub rdap_echo_url: String,
     /// When true, Aegis runs a leak scan on launch, reacts to the live posture, and does
     /// nothing if there is nothing to fix. It never changes system routing on its own.
     #[serde(default)]
     pub auto_guard: bool,
+    /// How often the auto-guard repeats while the app is open.
+    #[serde(default)]
+    pub guard_interval: GuardInterval,
+    /// When true, Aegis watches for an already-running VPN/proxy and reacts to it
+    /// ("smart mode"). Purely observational unless the user adopts the endpoint.
+    #[serde(default)]
+    pub smart_mode: bool,
+    /// Split-tunnel bypass policy (don't tunnel your own country, etc.).
+    #[serde(default)]
+    pub bypass: BypassPolicy,
+    /// Keep the OS proxy in sync with the selected profile while the app runs.
+    #[serde(default)]
+    pub keep_system_proxy: bool,
 }
 
 impl Default for Settings {
@@ -89,17 +162,24 @@ impl Default for Settings {
             ntp_server: default_ntp(),
             home_country: None,
             geo_echo_url: default_geo_echo(),
+            reputation_echo_url: default_reputation_echo(),
+            rdap_echo_url: default_rdap_echo(),
             auto_guard: false,
+            guard_interval: GuardInterval::FifteenMinutes,
+            smart_mode: false,
+            bypass: BypassPolicy::default(),
+            keep_system_proxy: false,
         }
     }
 }
 
 impl Settings {
-    /// Validate the selected region and proxy.
+    /// Validate the selected region, proxy, endpoints and bypass rules.
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] for an unknown region or bad proxy profile.
+    /// Returns [`CoreError::Validation`] for an unknown region, bad proxy profile, a
+    /// non-`http(s)` endpoint, or an invalid bypass rule.
     pub fn validated(self) -> Result<Self, CoreError> {
         if regions::find(&self.target_region).is_none() {
             return Err(CoreError::validation(format!(
@@ -115,8 +195,64 @@ impl Settings {
             }
         }
         self.proxy.validated()?;
-        Ok(self)
+
+        for (field, url) in [
+            ("IP echo", &self.ip_echo_url),
+            ("IPv6 echo", &self.ipv6_echo_url),
+            ("DNS echo", &self.dns_echo_url),
+            ("Geolocation", &self.geo_echo_url),
+            ("Reputation", &self.reputation_echo_url),
+            ("RDAP", &self.rdap_echo_url),
+        ] {
+            validate_url(url)
+                .map_err(|reason| CoreError::validation(format!("{field} endpoint {reason}")))?;
+        }
+        validate_host(&self.ntp_server)?;
+
+        let bypass = self.bypass.clone().validated()?;
+        Ok(Self { bypass, ..self })
     }
+}
+
+/// Require an `http(s)://` endpoint with a host and no whitespace/control characters.
+fn validate_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("is empty.".to_owned());
+    }
+    if trimmed.len() > 2048 {
+        return Err("is too long.".to_owned());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("contains whitespace or control characters.".to_owned());
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| "must start with http:// or https://.".to_owned())?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return Err("has no host.".to_owned());
+    }
+    Ok(())
+}
+
+/// A host name or IP with no scheme or path.
+fn validate_host(value: &str) -> Result<(), CoreError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::validation("The NTP server is empty."));
+    }
+    if trimmed.len() > 253
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
+    {
+        return Err(CoreError::validation(
+            "The NTP server must be a plain host name or IP address.",
+        ));
+    }
+    Ok(())
 }
 
 /// How much damage an incorrect permission toggle could cause.
@@ -251,5 +387,43 @@ mod tests {
             .find(|item| item.id == "egress")
             .expect("egress row");
         assert!(egress.enabled);
+    }
+
+    #[test]
+    fn endpoints_must_be_http() {
+        assert!(validate_url("https://api.ipify.org").is_ok());
+        assert!(validate_url("http://127.0.0.1:8080/x").is_ok());
+        assert!(validate_url("file:///etc/passwd").is_err());
+        assert!(validate_url("gopher://x").is_err());
+        assert!(validate_url("https://").is_err());
+        assert!(validate_url("https://a b.com").is_err());
+    }
+
+    #[test]
+    fn bad_endpoint_rejects_settings() {
+        let bad = Settings {
+            ip_echo_url: "ftp://nope".to_owned(),
+            ..Default::default()
+        };
+        assert!(bad.validated().is_err());
+    }
+
+    #[test]
+    fn bypass_rules_are_validated() {
+        let bad = Settings {
+            bypass: BypassPolicy {
+                countries: vec!["IRAN".to_owned()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(bad.validated().is_err());
+    }
+
+    #[test]
+    fn guard_interval_seconds() {
+        assert_eq!(GuardInterval::Launch.seconds(), None);
+        assert_eq!(GuardInterval::FiveMinutes.seconds(), Some(300));
+        assert_eq!(GuardInterval::Hourly.seconds(), Some(3600));
     }
 }

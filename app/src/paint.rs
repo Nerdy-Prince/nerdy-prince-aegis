@@ -1,55 +1,47 @@
-//! Custom painting: background, glyphs, and small charts.
+//! Custom painting: background, the Aegis mark, and small charts.
+//!
+//! The background is intentionally almost invisible: a single soft vertical wash plus a
+//! whisper of a dot grid. The calmness itself is the design — the eye should land on the
+//! status, never on the wallpaper.
 
 use eframe::egui::{self, Color32, Pos2, Rounding, Stroke};
 
 use crate::theme;
 
-/// Paint the app background (gradient, glows, grid) on the background layer.
+/// Paint the app background on the background layer.
 pub fn background(ctx: &egui::Context) {
     let rect = ctx.screen_rect();
     let painter = ctx.layer_painter(egui::LayerId::background());
-    painter.add(theme::vertical_gradient(rect, theme::BG1, theme::BG0));
 
+    // One gentle vertical wash, darkest at the bottom.
+    painter.add(theme::vertical_gradient(
+        rect,
+        Color32::from_rgb(0x0d, 0x0f, 0x15),
+        theme::BG0,
+    ));
+
+    // A very faint blue glow behind the top-left, where the mark sits.
     radial_glow(
         &painter,
         egui::pos2(
-            rect.left() + rect.width() * 0.16,
-            rect.top() + rect.height() * 0.04,
+            rect.left() + rect.width() * 0.12,
+            rect.top() + rect.height() * 0.02,
         ),
-        rect.width() * 0.55,
-        theme::VIOLET,
-        26,
-    );
-    radial_glow(
-        &painter,
-        egui::pos2(
-            rect.left() + rect.width() * 0.98,
-            rect.top() + rect.height() * 1.02,
-        ),
-        rect.width() * 0.55,
-        theme::MAGENTA,
-        14,
+        rect.width() * 0.5,
+        theme::BRAND,
+        12,
     );
 
-    let stroke = Stroke::new(
-        1.0_f32,
-        Color32::from_rgba_unmultiplied(0xa9, 0x70, 0xff, 9),
-    );
-    let step = 62.0_f32;
-    let mut x = rect.left();
-    while x < rect.right() {
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            stroke,
-        );
-        x += step;
-    }
+    // A whisper of a dot grid to give the surface structure without noise.
+    let dot = Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 8);
+    let step = 34.0_f32;
     let mut y = rect.top();
     while y < rect.bottom() {
-        painter.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            stroke,
-        );
+        let mut x = rect.left();
+        while x < rect.right() {
+            painter.circle_filled(egui::pos2(x, y), 1.0, dot);
+            x += step;
+        }
         y += step;
     }
 }
@@ -77,49 +69,51 @@ fn radial_glow(painter: &egui::Painter, center: Pos2, radius: f32, color: Color3
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Draw the Aegis shield glyph (hexagon + inner chevron).
+/// Draw the Aegis mark: a rounded shield outline with a soft check inside.
+///
+/// This replaces the old hexagon glyph with something that reads at a glance as "a shield
+/// that is holding" and stays legible at 16 px.
 pub fn shield_glyph(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
     let r = size / 2.0;
-    let mut points = Vec::with_capacity(6);
-    for i in 0..6 {
-        let angle = std::f32::consts::PI / 6.0 + i as f32 * std::f32::consts::PI / 3.0;
-        points.push(egui::pos2(
-            center.x + r * angle.cos(),
-            center.y + r * angle.sin(),
-        ));
-    }
-    for i in 0..6 {
+    // Shield silhouette: a rounded top and a tapered bottom, built from line segments so it
+    // scales cleanly at any size.
+    let top = center.y - r * 0.92;
+    let shoulder = center.y - r * 0.42;
+    let point = center.y + r * 0.95;
+    let left = center.x - r * 0.72;
+    let right = center.x + r * 0.72;
+
+    let stroke = Stroke::new((size * 0.10).clamp(1.2, 2.4), color);
+    let outline = [
+        egui::pos2(center.x, top),
+        egui::pos2(right, shoulder),
+        egui::pos2(right * 0.96 + center.x * 0.04, center.y + r * 0.28),
+        egui::pos2(center.x, point),
+        egui::pos2(left * 0.96 + center.x * 0.04, center.y + r * 0.28),
+        egui::pos2(left, shoulder),
+    ];
+    for index in 0..outline.len() {
         painter.line_segment(
-            [points[i], points[(i + 1) % 6]],
-            Stroke::new(1.4_f32, color),
+            [outline[index], outline[(index + 1) % outline.len()]],
+            stroke,
         );
     }
-    let inner = r * 0.62;
+
+    // A soft check mark inside.
+    let check = Stroke::new((size * 0.11).clamp(1.4, 2.8), theme::SAFE);
     painter.line_segment(
         [
-            egui::pos2(center.x - inner * 0.7, center.y + inner * 0.35),
-            egui::pos2(center.x, center.y - inner * 0.8),
+            egui::pos2(center.x - r * 0.30, center.y + r * 0.02),
+            egui::pos2(center.x - r * 0.04, center.y + r * 0.28),
         ],
-        Stroke::new(1.7_f32, theme::VIOLET_HI),
+        check,
     );
     painter.line_segment(
         [
-            egui::pos2(center.x, center.y - inner * 0.8),
-            egui::pos2(center.x + inner * 0.7, center.y + inner * 0.35),
+            egui::pos2(center.x - r * 0.04, center.y + r * 0.28),
+            egui::pos2(center.x + r * 0.36, center.y - r * 0.26),
         ],
-        Stroke::new(1.7_f32, theme::VIOLET_HI),
-    );
-    painter.line_segment(
-        [
-            egui::pos2(center.x - inner * 0.45, center.y + inner * 0.12),
-            egui::pos2(center.x + inner * 0.45, center.y + inner * 0.12),
-        ],
-        Stroke::new(1.7_f32, theme::VIOLET_HI),
-    );
-    painter.circle_filled(
-        egui::pos2(center.x, center.y - inner * 1.05),
-        2.2,
-        theme::CYAN,
+        check,
     );
 }
 
@@ -153,7 +147,7 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], color: Color32) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(6.0), theme::glass(8));
+    painter.rect_filled(rect, Rounding::same(8.0), theme::surface(20));
     if samples.len() < 2 {
         return;
     }
@@ -171,12 +165,10 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], color: Color32) {
     }
 }
 
-/// Paint a small country flag inside `rect`, or a code badge when no simple flag is known.
-///
-/// egui cannot rasterise colour emoji, so the real flags are drawn from a compact table of
-/// horizontal/vertical band flags; everything else degrades to a clean two-letter badge.
+/// Paint a small country flag inside `rect`, or a clean code badge when no simple flag is
+/// known. egui cannot rasterise colour emoji, so flags are drawn from a compact band table.
 pub fn flag(painter: &egui::Painter, rect: egui::Rect, code: &str) {
-    let rounding = Rounding::same(2.5);
+    let rounding = Rounding::same(3.0);
     if let Some((vertical, colors)) = band_flag(code) {
         let count = colors.len() as f32;
         for (index, color) in colors.iter().enumerate() {
@@ -196,7 +188,7 @@ pub fn flag(painter: &egui::Painter, rect: egui::Rect, code: &str) {
             painter.rect_filled(band, rounding, *color);
         }
     } else {
-        painter.rect_filled(rect, rounding, theme::glass(34));
+        painter.rect_filled(rect, rounding, theme::surface(60));
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -210,9 +202,9 @@ pub fn flag(painter: &egui::Painter, rect: egui::Rect, code: &str) {
 
 /// Band definitions for common flags: `(vertical, bands top→bottom or left→right)`.
 fn band_flag(code: &str) -> Option<(bool, &'static [Color32])> {
-    const GREEN: Color32 = Color32::from_rgb(0x23, 0x9f, 0x40);
     const WHITE: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf4);
     const RED: Color32 = Color32::from_rgb(0xda, 0x00, 0x00);
+    const GREEN: Color32 = Color32::from_rgb(0x23, 0x9f, 0x40);
     const BLUE: Color32 = Color32::from_rgb(0x00, 0x39, 0xa6);
     const BLACK: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
     const GOLD: Color32 = Color32::from_rgb(0xff, 0xce, 0x00);
@@ -221,7 +213,6 @@ fn band_flag(code: &str) -> Option<(bool, &'static [Color32])> {
     const FRANCE_BLUE: Color32 = Color32::from_rgb(0x00, 0x55, 0xa4);
 
     match code.to_ascii_uppercase().as_str() {
-        // Horizontal tricolours.
         "IR" => Some((false, &[GREEN, WHITE, RED])),
         "RU" => Some((false, &[WHITE, BLUE, RED])),
         "DE" => Some((false, &[BLACK, RED, GOLD])),
@@ -229,7 +220,6 @@ fn band_flag(code: &str) -> Option<(bool, &'static [Color32])> {
         "AT" => Some((false, &[RED, WHITE, RED])),
         "EG" | "SY" | "YE" | "IQ" | "SD" => Some((false, &[RED, WHITE, BLACK])),
         "VE" => Some((false, &[YELLOW, BLUE, RED])),
-        // Vertical tricolours.
         "FR" => Some((true, &[FRANCE_BLUE, WHITE, RED])),
         "IT" => Some((true, &[GREEN, WHITE, RED])),
         "IE" => Some((true, &[GREEN, WHITE, ORANGE])),

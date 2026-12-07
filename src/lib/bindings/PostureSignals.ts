@@ -17,6 +17,12 @@ directIp: string | null,
  */
 exitIp: string | null, 
 /**
+ * The system's own default route already points into a tunnel (a pre-existing VPN),
+ * so the "direct" baseline is itself tunnelled and cannot prove a leak by differing
+ * from — or matching — the proxy exit.
+ */
+baselineTunneled: boolean, 
+/**
  * A directly reachable IPv6 address exists (IPv6 can bypass an IPv4 tunnel).
  */
 ipv6Leak: boolean, 

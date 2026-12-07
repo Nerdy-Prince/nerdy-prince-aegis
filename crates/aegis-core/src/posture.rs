@@ -51,6 +51,10 @@ pub struct PostureSignals {
     pub direct_ip: Option<String>,
     /// The public IP seen through the proxy, if it was measured.
     pub exit_ip: Option<String>,
+    /// The system's own default route already points into a tunnel (a pre-existing VPN),
+    /// so the "direct" baseline is itself tunnelled and cannot prove a leak by differing
+    /// from — or matching — the proxy exit.
+    pub baseline_tunneled: bool,
     /// A directly reachable IPv6 address exists (IPv6 can bypass an IPv4 tunnel).
     pub ipv6_leak: bool,
     /// The system timezone disagrees with the chosen exit region.
@@ -125,7 +129,7 @@ pub fn assess(signals: &PostureSignals) -> Posture {
         (Some(d), Some(e)) => !d.is_empty() && d == e,
         _ => false,
     };
-    if same_as_direct {
+    if same_as_direct && !signals.baseline_tunneled {
         return Posture {
             state: TunnelState::Leaking,
             summary: "The proxy is not changing your public IP — traffic is leaking.".to_owned(),
@@ -154,6 +158,28 @@ pub fn assess(signals: &PostureSignals) -> Posture {
         leaks.push("timezone".to_owned());
     }
 
+    // When the system is already tunnelled, an equal direct/exit IP proves nothing about a
+    // leak; report the measurable channels and say plainly that the baseline was tunnelled.
+    if same_as_direct && signals.baseline_tunneled {
+        let summary = if leaks.is_empty() {
+            "Your system is already routed through a tunnel, so a direct baseline cannot be measured. No other channel was seen to leak."
+                .to_owned()
+        } else {
+            format!(
+                "Your system is already routed through a tunnel; a direct baseline cannot be measured. These channels still leak: {}.",
+                leaks.join(" and ")
+            )
+        };
+        return Posture {
+            state: TunnelState::Partial,
+            summary,
+            direct_ip: direct,
+            exit_ip: exit,
+            leaks: leaks.clone(),
+            actions: leak_actions(&leaks),
+        };
+    }
+
     if leaks.is_empty() {
         Posture {
             state: TunnelState::Contained,
@@ -164,42 +190,48 @@ pub fn assess(signals: &PostureSignals) -> Posture {
             actions: Vec::new(),
         }
     } else {
-        let mut actions = Vec::new();
-        if signals.dns_leak {
-            actions.push(PostureAction {
-                id: "fix_dns".to_owned(),
-                title: "Tunnel DNS".to_owned(),
-                detail: "The resolver is the same with and without the tunnel — queries leak."
-                    .to_owned(),
-                safe_auto: false,
-            });
-        }
-        if signals.ipv6_leak {
-            actions.push(PostureAction {
-                id: "fix_ipv6".to_owned(),
-                title: "Close the IPv6 path".to_owned(),
-                detail: "IPv6 is reachable directly; route it through the tunnel or disable it."
-                    .to_owned(),
-                safe_auto: false,
-            });
-        }
-        if signals.timezone_mismatch {
-            actions.push(PostureAction {
-                id: "fix_timezone".to_owned(),
-                title: "Align the timezone".to_owned(),
-                detail: "The clock's UTC offset disagrees with your exit region.".to_owned(),
-                safe_auto: true,
-            });
-        }
+        let summary = format!("Exit changed, but {} still leaks.", leaks.join(" and "));
         Posture {
             state: TunnelState::Partial,
-            summary: format!("Exit changed, but {} still leaks.", leaks.join(" and ")),
+            summary,
             direct_ip: direct,
             exit_ip: exit,
+            actions: leak_actions(&leaks),
             leaks,
-            actions,
         }
     }
+}
+
+/// Recommended actions for a set of leaking channels, safest first.
+fn leak_actions(leaks: &[String]) -> Vec<PostureAction> {
+    let mut actions = Vec::new();
+    if leaks.iter().any(|l| l == "DNS") {
+        actions.push(PostureAction {
+            id: "fix_dns".to_owned(),
+            title: "Tunnel DNS".to_owned(),
+            detail: "The resolver is the same with and without the tunnel — queries leak."
+                .to_owned(),
+            safe_auto: false,
+        });
+    }
+    if leaks.iter().any(|l| l == "IPv6") {
+        actions.push(PostureAction {
+            id: "fix_ipv6".to_owned(),
+            title: "Close the IPv6 path".to_owned(),
+            detail: "IPv6 is reachable directly; route it through the tunnel or disable it."
+                .to_owned(),
+            safe_auto: false,
+        });
+    }
+    if leaks.iter().any(|l| l == "timezone") {
+        actions.push(PostureAction {
+            id: "fix_timezone".to_owned(),
+            title: "Align the timezone".to_owned(),
+            detail: "The clock's UTC offset disagrees with your exit region.".to_owned(),
+            safe_auto: true,
+        });
+    }
+    actions
 }
 
 #[cfg(test)]
@@ -211,6 +243,7 @@ mod tests {
             proxy_configured: true,
             direct_ip: Some("203.0.113.10".to_owned()),
             exit_ip: Some("198.51.100.20".to_owned()),
+            baseline_tunneled: false,
             ipv6_leak: false,
             timezone_mismatch: false,
             dns_leak: false,
@@ -235,6 +268,19 @@ mod tests {
         });
         assert_eq!(posture.state, TunnelState::Leaking);
         assert!(posture.leaks.iter().any(|l| l == "public IP"));
+    }
+
+    #[test]
+    fn matching_exit_with_a_tunneled_baseline_is_not_reported_as_a_false_leak() {
+        // A pre-existing TUN VPN means the direct baseline is itself tunnelled.
+        let posture = assess(&PostureSignals {
+            exit_ip: Some("203.0.113.10".to_owned()),
+            baseline_tunneled: true,
+            ..signals()
+        });
+        assert_eq!(posture.state, TunnelState::Partial);
+        assert!(posture.leaks.is_empty());
+        assert!(posture.summary.contains("already routed through a tunnel"));
     }
 
     #[test]

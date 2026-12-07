@@ -4,6 +4,8 @@ use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::env::Detected;
+use crate::exitq::ExitQuality;
 use crate::posture::Posture;
 use crate::regions::{format_offset, RegionProfile};
 
@@ -88,6 +90,10 @@ pub struct LeakReport {
     pub home_country: Option<HomeCountryFinding>,
     /// Classified network posture from the same scan. `None` for a simulated preview.
     pub posture: Option<Posture>,
+    /// Classified quality of the tunnel exit, when an exit was measured.
+    pub exit_quality: Option<ExitQuality>,
+    /// Any pre-existing VPN/proxy detected on the host around scan time.
+    pub detected: Option<Detected>,
 }
 
 /// Build the demo preview. No sockets are opened, no system settings change.
@@ -150,6 +156,8 @@ pub fn simulated_preview(region: &RegionProfile, armed: bool) -> LeakReport {
         checks,
         home_country: None,
         posture: None,
+        exit_quality: None,
+        detected: None,
     }
 }
 

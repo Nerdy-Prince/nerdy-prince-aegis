@@ -3,4 +3,4 @@
 /**
  * Blast radius of a feature.
  */
-export type FeatureScope = "system" | "application" | "identity";
+export type FeatureScope = "system" | "application" | "identity" | "network";

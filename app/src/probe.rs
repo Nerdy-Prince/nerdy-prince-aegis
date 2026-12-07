@@ -1,17 +1,23 @@
-//! Real network probes: proxy reachability, leak detection and clock drift.
+//! Real network probes: proxy reachability, leak detection, exit quality and clock drift.
 //!
 //! Everything here opens real sockets. The UI only calls it after the user grants the
 //! network permission, and every run is written to the audit journal.
+//!
+//! The scans are honest by construction: a check is green only when a probe actually
+//! confirmed the expected outcome, and any probe that still points back at the user's home
+//! country raises a dedicated alarm rather than a comforting green.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aegis_core::{
-    clock, countries, regions,
+    clock, countries, exitq, regions,
     report::{CheckState, HomeCountryFinding, LeakCheck, LeakReport, Verdict},
-    ProxyProfile, Settings,
+    Detected, ExitSignals, ProxyProfile, Settings,
 };
+
+use crate::detect;
 
 /// Result of a proxy reachability test.
 pub struct ReachResult {
@@ -26,6 +32,15 @@ pub struct ReachResult {
 const PROBE_TARGET: &str = "1.1.1.1";
 const PROBE_PORT: u16 = 443;
 const NTP_EPOCH_OFFSET: f64 = 2_208_988_800.0;
+
+/// The five Regional Internet Registries, in the order RDAP bootstrap would try them.
+const RDAP_SERVERS: &[&str] = &[
+    "https://rdap.arin.net/registry/ip/",
+    "https://rdap.db.ripe.net/ip/",
+    "https://rdap.apnic.net/ip/",
+    "https://rdap.lacnic.net/rdap/ip/",
+    "https://rdap.afrinic.net/rdap/ip/",
+];
 
 // ------------------------------------------------------------------ reachability
 
@@ -248,6 +263,7 @@ fn agent(profile: Option<&ProxyProfile>, timeout: Duration) -> ureq::Agent {
 fn fetch(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     agent
         .get(url)
+        .set("User-Agent", "NerdyPrinceAegis/3")
         .call()
         .map_err(|error| error.to_string())?
         .into_string()
@@ -308,10 +324,196 @@ fn geo_for(agent: &ureq::Agent, base: &str, ip: Option<&str>) -> Option<Geo> {
     geo_lookup(agent, base)
 }
 
+/// Reputation facts for one address, as observed.
+#[derive(Default)]
+struct Reputation {
+    proxy: bool,
+    hosting: bool,
+    vpn: bool,
+    tor: bool,
+    country: Option<String>,
+    owner: Option<String>,
+}
+
+/// Ask the reputation endpoint about `ip` through the given agent.
+fn reputation_for(agent: &ureq::Agent, base: &str, ip: &str) -> Option<Reputation> {
+    if !looks_like_ip(ip) {
+        return None;
+    }
+    let url = if base.ends_with('/') {
+        format!("{base}{ip}")
+    } else {
+        format!("{base}/{ip}")
+    };
+    // ip-api omits the reputation flags unless they are requested explicitly; ask for the
+    // fields we score on. Other endpoints ignore an unknown query parameter.
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{url}{separator}fields=status,country,countryCode,isp,org,as,proxy,hosting,mobile"
+    );
+    let body = fetch(agent, &url).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let country = value
+        .get("countryCode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Some(Reputation {
+        proxy: value
+            .get("proxy")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        hosting: value
+            .get("hosting")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        vpn: value
+            .get("vpn")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        tor: value
+            .get("tor")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        country,
+        owner: json_str(&value, &["isp", "org", "as", "asname", "owner"]),
+    })
+}
+
+/// The RDAP network name and registered country, trying each RIR in turn.
+fn rdap_lookup(agent: &ureq::Agent, ip: &str) -> Option<(Option<String>, Option<String>)> {
+    if !looks_like_ip(ip) {
+        return None;
+    }
+    for server in RDAP_SERVERS {
+        let url = format!("{server}{ip}");
+        let Ok(body) = fetch(agent, &url) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        // If the document parsed but named nothing, keep trying the other registries.
+        if value.get("name").is_none() && value.get("handle").is_none() {
+            continue;
+        }
+        let country = rdap_country(&value);
+        let name = json_str(&value, &["name"]).filter(|n| !n.is_empty());
+        return Some((country, name));
+    }
+    None
+}
+
+/// Find a registered country inside an RDAP document, wherever it is nested.
+///
+/// Registries put the country in different places: RIPE-style records expose a
+/// top-level `country` code, while ARIN nests it inside a registrant entity's vCard as
+/// the last line of an `adr` label (a full country **name**). We accept either and map
+/// the name to a two-letter code when needed.
+fn rdap_country(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Object(map) => {
+            for key in ["country", "country-code", "country_code"] {
+                if let Some(found) = map.get(key).and_then(serde_json::Value::as_str) {
+                    let code = found.trim().to_ascii_uppercase();
+                    if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                        return Some(code);
+                    }
+                }
+            }
+            if let Some(label) = map.get("label").and_then(serde_json::Value::as_str) {
+                if let Some(code) = country_from_label(label) {
+                    return Some(code);
+                }
+            }
+            for nested in map.values() {
+                if let Some(found) = rdap_country(nested) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(found) = rdap_country(item) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Map the last non-empty line of an RDAP `adr` label (a country name) to an ISO code.
+fn country_from_label(label: &str) -> Option<String> {
+    let name = label
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|line| !line.is_empty())?;
+    let code = country_code_for_name(name)?;
+    Some(code.to_owned())
+}
+
+/// A compact country-name → ISO alpha-2 map, covering the countries a user under
+/// network discrimination is most likely to see in a registry record.
+fn country_code_for_name(name: &str) -> Option<&'static str> {
+    let key = name.trim().to_ascii_lowercase();
+    Some(match key.as_str() {
+        "united states" | "united states of america" | "usa" => "US",
+        "united kingdom" | "great britain" => "GB",
+        "germany" | "deutschland" => "DE",
+        "netherlands" | "the netherlands" => "NL",
+        "france" => "FR",
+        "iran" | "islamic republic of iran" => "IR",
+        "china" => "CN",
+        "russia" | "russian federation" => "RU",
+        "türkiye" | "turkey" => "TR",
+        "canada" => "CA",
+        "australia" => "AU",
+        "switzerland" => "CH",
+        "austria" => "AT",
+        "belgium" => "BE",
+        "italy" => "IT",
+        "spain" => "ES",
+        "portugal" => "PT",
+        "greece" => "GR",
+        "poland" => "PL",
+        "czechia" | "czech republic" => "CZ",
+        "ireland" => "IE",
+        "sweden" => "SE",
+        "norway" => "NO",
+        "denmark" => "DK",
+        "finland" => "FI",
+        "new zealand" => "NZ",
+        "singapore" => "SG",
+        "japan" => "JP",
+        "south korea" | "korea" => "KR",
+        "india" => "IN",
+        "united arab emirates" => "AE",
+        "israel" => "IL",
+        "brazil" => "BR",
+        "ukraine" => "UA",
+        "romania" => "RO",
+        "bulgaria" => "BG",
+        "hungary" => "HU",
+        "luxembourg" => "LU",
+        "lithuania" => "LT",
+        "latvia" => "LV",
+        "estonia" => "EE",
+        "moldova" => "MD",
+        "hong kong" => "HK",
+        "taiwan" => "TW",
+        "south africa" => "ZA",
+        _ => return None,
+    })
+}
+
 /// Run the full leak scan. Opens real connections through the configured proxy.
-pub fn leak_scan(settings: &Settings) -> LeakReport {
+pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport {
     let timeout = Duration::from_secs(8);
     let proxy = &settings.proxy;
+    let baseline_tunneled = detect::baseline_may_be_tunneled();
     let mut checks: Vec<LeakCheck> = Vec::new();
 
     let direct = fetch(&agent(None, timeout), &settings.ip_echo_url);
@@ -341,7 +543,13 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         }
         (Ok(direct_ip), Ok(proxied_ip)) => {
             if direct_ip == proxied_ip {
-                CheckState::Attention
+                // If the system is already routed through a tunnel, an equal baseline does
+                // not prove a leak — the "direct" probe was itself tunnelled.
+                if baseline_tunneled {
+                    CheckState::Unverified
+                } else {
+                    CheckState::Attention
+                }
             } else {
                 CheckState::Verified
             }
@@ -355,6 +563,10 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         Err(error) => format!("failed: {error}"),
     };
     let egress_detail = match (&direct, &proxied) {
+        (Ok(d), Ok(p)) if d == p && baseline_tunneled => {
+            "Your system is already routed through a tunnel, so this baseline matches the exit. See the measured channels below."
+                .to_owned()
+        }
         (Ok(d), Ok(p)) if d == p => {
             "The tunnel is NOT changing your IP — traffic is leaking.".to_owned()
         }
@@ -519,6 +731,23 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
                 .to_owned(),
     });
 
+    // If smart mode detected an existing tunnel, record it as its own honest row.
+    if let Some(found) = &detected {
+        if found.kind != aegis_core::VpnKind::None {
+            checks.push(LeakCheck {
+                id: "existing_tunnel".to_owned(),
+                label: "Existing tunnel".to_owned(),
+                value: format!(
+                    "{} · {}",
+                    found.kind.label(),
+                    found.target.as_deref().unwrap_or("—")
+                ),
+                state: CheckState::Unverified,
+                detail: found.summary.clone(),
+            });
+        }
+    }
+
     // ---- home-country exposure: its own, higher-severity alarm --------------------
     let home = settings
         .home_country
@@ -610,11 +839,69 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         None
     };
 
+    // ---- exit-node quality: reputation + registered country -------------------
+    let exit_quality = proxied
+        .as_deref()
+        .ok()
+        .filter(|ip| looks_like_ip(ip))
+        .map(|ip| {
+            let rep_agent = agent(Some(proxy), timeout);
+            let reputation = reputation_for(&rep_agent, &settings.reputation_echo_url, ip);
+            let rdap =
+                rdap_lookup(&agent(None, timeout), ip).or_else(|| rdap_lookup(&rep_agent, ip));
+            let (registered, network_name) = match rdap {
+                Some((country, name)) => (country, name),
+                None => (None, None),
+            };
+            let geo_country = geo_for(
+                &agent(Some(proxy), timeout),
+                settings.geo_echo_url.trim(),
+                Some(ip),
+            )
+            .map(|g| g.code);
+            // Fold the registry network name into the owner so a registry record like
+            // `MOZILLA-FIREFOX-VPN` is recognised as VPN infrastructure.
+            let owner = match (
+                reputation.as_ref().and_then(|r| r.owner.clone()),
+                network_name,
+            ) {
+                (Some(a), Some(b)) if !a.eq_ignore_ascii_case(&b) => Some(format!("{a} · {b}")),
+                (Some(a), _) => Some(a),
+                (None, b) => b,
+            };
+            let signals = ExitSignals {
+                proxy: reputation.as_ref().is_some_and(|r| r.proxy),
+                hosting: reputation.as_ref().is_some_and(|r| r.hosting),
+                vpn: reputation.as_ref().is_some_and(|r| r.vpn),
+                tor: reputation.as_ref().is_some_and(|r| r.tor),
+                registered_country: registered,
+                geo_country: reputation
+                    .as_ref()
+                    .and_then(|r| r.country.clone())
+                    .or(geo_country),
+                owner,
+            };
+            let quality = exitq::classify(&signals);
+            checks.push(LeakCheck {
+                id: "exit_quality".to_owned(),
+                label: "Exit-node quality".to_owned(),
+                value: format!("{} · {}/100", quality.kind.label(), quality.score),
+                state: if quality.score >= 55 {
+                    CheckState::Verified
+                } else {
+                    CheckState::Attention
+                },
+                detail: quality.notes.first().cloned().unwrap_or_default(),
+            });
+            quality
+        });
+
     // Classify the live posture from the signals we actually measured.
     let posture = aegis_core::posture::assess(&aegis_core::PostureSignals {
         proxy_configured: !settings.proxy.host.trim().is_empty(),
         direct_ip: direct.as_deref().ok().map(str::to_owned),
         exit_ip: proxied.as_deref().ok().map(str::to_owned),
+        baseline_tunneled,
         ipv6_leak: ipv6_state == CheckState::Attention,
         timezone_mismatch,
         dns_leak,
@@ -639,6 +926,8 @@ pub fn leak_scan(settings: &Settings) -> LeakReport {
         checks,
         home_country: home_finding,
         posture: Some(posture),
+        exit_quality,
+        detected,
     }
 }
 
@@ -701,12 +990,37 @@ fn http_date_drift(agent: &ureq::Agent, url: &str) -> Result<f64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use super::{base64, looks_like_ip, rdap_country};
+
+    #[test]
+    fn rdap_country_finds_nested_vcard_values() {
+        let doc = serde_json::json!({
+            "name": "MOZILLA-FIREFOX-VPN",
+            "entities": [
+                { "roles": ["registrant"], "vcardArray": ["vcard", [
+                    ["version", {}, "text", "4.0"],
+                    ["fn", {}, "text", "Mozilla Hostmaster"],
+                    ["adr", { "label": "149 New Montgomery St\nSan Francisco\nCA\n94105\nUnited States" }, "text", ["", "", "", "", "", "", ""]]
+                ]] }
+            ]
+        });
+        assert_eq!(rdap_country(&doc).as_deref(), Some("US"));
+        assert_eq!(rdap_country(&serde_json::json!({})), None);
+    }
 
     #[test]
     fn base64_encodes_credentials() {
         assert_eq!(base64(b"user:pass"), "dXNlcjpwYXNz");
         assert_eq!(base64(b"a"), "YQ==");
         assert_eq!(base64(b"ab"), "YWI=");
+    }
+
+    #[test]
+    fn looks_like_ip_is_strict() {
+        assert!(looks_like_ip("203.0.113.1"));
+        assert!(looks_like_ip("2001:db8::1"));
+        assert!(!looks_like_ip("example.com"));
+        assert!(!looks_like_ip(""));
+        assert!(!looks_like_ip("hello world"));
     }
 }

@@ -1,8 +1,12 @@
 //! Host facts and (reversible) system-proxy integration.
+//!
+//! Everything privileged is explicit and reversible: Aegis writes an OS proxy setting and
+//! can always undo it. It never silently escalates; when a step needs root, it shows the
+//! user the exact command instead of running it.
 
 use std::process::Command;
 
-use aegis_core::ProxyProfile;
+use aegis_core::{BypassPolicy, ProxyProfile};
 
 /// Aegis' own resident memory in MB (Linux `/proc/self/statm`; `0` elsewhere).
 pub fn self_memory_mb() -> u32 {
@@ -60,13 +64,14 @@ pub fn platform_note() -> &'static str {
     }
 }
 
-/// Apply the profile as the OS proxy. Reversible via [`revert_system_proxy`].
-pub fn apply_system_proxy(profile: &ProxyProfile) -> Result<String, String> {
+/// Apply the profile as the OS proxy, folding in the split-tunnel bypass list.
+/// Reversible via [`revert_system_proxy`].
+pub fn apply_system_proxy(profile: &ProxyProfile, bypass: &BypassPolicy) -> Result<String, String> {
     profile.validated().map_err(|error| error.to_string())?;
     match std::env::consts::OS {
-        "linux" => apply_linux(profile),
+        "linux" => apply_linux(profile, bypass),
         "macos" => apply_macos(profile),
-        "windows" => apply_windows(profile),
+        "windows" => apply_windows(profile, bypass),
         other => Err(format!("system proxy is not implemented on {other}")),
     }
 }
@@ -112,9 +117,30 @@ pub fn revert_system_proxy() -> Result<String, String> {
     }
 }
 
+/// The loopback/private ranges that should stay direct regardless of policy.
+const BASE_NO_PROXY: &str = "localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+
+/// Build the `ignore-hosts` list from the base ranges plus the user's split-tunnel rules.
+fn bypass_list(bypass: &BypassPolicy) -> String {
+    let mut hosts: Vec<String> = BASE_NO_PROXY.split(',').map(str::to_owned).collect();
+    if bypass.enabled {
+        for cidr in &bypass.cidrs {
+            hosts.push(cidr.clone());
+        }
+        for domain in &bypass.domains {
+            hosts.push(domain.trim_start_matches('.').to_owned());
+        }
+        // A country code becomes a `.tld` suffix so the OS proxy bypasses that TLD.
+        for code in &bypass.countries {
+            hosts.push(format!(".{}", code.to_ascii_lowercase()));
+        }
+    }
+    hosts.join(",")
+}
+
 // ------------------------------------------------------------------------ linux
 
-fn apply_linux(profile: &ProxyProfile) -> Result<String, String> {
+fn apply_linux(profile: &ProxyProfile, bypass: &BypassPolicy) -> Result<String, String> {
     let port = profile.port.to_string();
     gsettings(&["set", "org.gnome.system.proxy", "mode", "manual"])?;
     for schema in [
@@ -125,18 +151,23 @@ fn apply_linux(profile: &ProxyProfile) -> Result<String, String> {
         gsettings(&["set", schema, "host", &profile.host])?;
         gsettings(&["set", schema, "port", &port])?;
     }
-    if profile.bypass_local {
-        let _ = gsettings(&[
-            "set",
-            "org.gnome.system.proxy",
-            "ignore-hosts",
-            "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']",
-        ]);
-    }
+    let ignore = gsettings_array(&bypass_list(bypass));
+    let _ = gsettings(&["set", "org.gnome.system.proxy", "ignore-hosts", &ignore]);
     Ok(format!(
         "System proxy set to {} (gsettings). Credentials are not written to the OS.",
         profile.endpoint()
     ))
+}
+
+/// Format a comma-separated list as a gsettings `['a','b']` array literal.
+fn gsettings_array(items: &str) -> String {
+    let quoted: Vec<String> = items
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("'{part}'"))
+        .collect();
+    format!("[{}]", quoted.join(", "))
 }
 
 fn gsettings(args: &[&str]) -> Result<String, String> {
@@ -192,7 +223,7 @@ fn apply_macos(profile: &ProxyProfile) -> Result<String, String> {
 
 const WINDOWS_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
-fn apply_windows(profile: &ProxyProfile) -> Result<String, String> {
+fn apply_windows(profile: &ProxyProfile, bypass: &BypassPolicy) -> Result<String, String> {
     let server = if profile.kind.is_socks() {
         format!("socks={}", profile.endpoint())
     } else {
@@ -226,6 +257,20 @@ fn apply_windows(profile: &ProxyProfile) -> Result<String, String> {
             "/f",
         ],
     )?;
+    let _ = command_stdout(
+        "reg",
+        &[
+            "add",
+            WINDOWS_KEY,
+            "/v",
+            "ProxyOverride",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &bypass_list(bypass),
+            "/f",
+        ],
+    );
     Ok(format!("WinINET proxy set to {server}."))
 }
 
@@ -246,8 +291,9 @@ fn command_stdout(program: &str, args: &[&str]) -> Result<String, String> {
 /// Environment variables that make a process (and everything it spawns) use the proxy.
 ///
 /// Children inherit the environment, so the whole **process family** is covered for any app
-/// that honours `*_PROXY` / `ALL_PROXY`. `NO_PROXY` keeps loopback and the LAN direct.
-pub fn proxy_env(profile: &ProxyProfile) -> Vec<(String, String)> {
+/// that honours `*_PROXY` / `ALL_PROXY`. `NO_PROXY` keeps loopback, the LAN and any
+/// split-tunnel bypass **direct**.
+pub fn proxy_env(profile: &ProxyProfile, bypass: &BypassPolicy) -> Vec<(String, String)> {
     let scheme = if profile.kind.is_socks() {
         "socks5"
     } else {
@@ -263,11 +309,7 @@ pub fn proxy_env(profile: &ProxyProfile) -> Vec<(String, String)> {
         String::new()
     };
     let uri = format!("{scheme}://{credentials}{}:{}", profile.host, profile.port);
-    let bypass = if profile.bypass_local {
-        "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-    } else {
-        ""
-    };
+    let bypass_value = bypass_list(bypass);
     let mut env: Vec<(String, String)> = [
         ("ALL_PROXY", uri.as_str()),
         ("HTTP_PROXY", uri.as_str()),
@@ -278,8 +320,8 @@ pub fn proxy_env(profile: &ProxyProfile) -> Vec<(String, String)> {
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value.to_owned()))
     .collect();
-    env.push(("NO_PROXY".to_owned(), bypass.to_owned()));
-    env.push(("no_proxy".to_owned(), bypass.to_owned()));
+    env.push(("NO_PROXY".to_owned(), bypass_value.clone()));
+    env.push(("no_proxy".to_owned(), bypass_value));
     env
 }
 
@@ -296,15 +338,19 @@ pub fn launch_with_proxy(
     exe: &str,
     args: &[String],
     profile: &ProxyProfile,
+    bypass: &BypassPolicy,
 ) -> Result<u32, String> {
     profile.validated().map_err(|error| error.to_string())?;
     let exe = exe.trim();
     if exe.is_empty() {
         return Err("Choose an executable to launch.".to_owned());
     }
+    if !std::path::Path::new(exe).is_absolute() {
+        return Err("Use an absolute path to the executable.".to_owned());
+    }
     let mut command = Command::new(exe);
     command.args(args);
-    for (key, value) in proxy_env(profile) {
+    for (key, value) in proxy_env(profile, bypass) {
         command.env(key, value);
     }
     let child = command
@@ -356,7 +402,7 @@ mod tests {
             kind: ProxyKind::Socks5,
             ..Default::default()
         };
-        let env = proxy_env(&profile);
+        let env = proxy_env(&profile, &BypassPolicy::default());
         assert!(env
             .iter()
             .any(|(k, v)| k == "ALL_PROXY" && v == "socks5://127.0.0.1:1080"));
@@ -369,13 +415,27 @@ mod tests {
             kind: ProxyKind::Http,
             username: Some("user".to_owned()),
             password: Some("pw".to_owned()),
-            bypass_local: false,
             ..Default::default()
         };
-        let env = proxy_env(&profile);
+        let bypass = BypassPolicy {
+            enabled: true,
+            countries: vec!["IR".to_owned()],
+            domains: vec!["example.ir".to_owned()],
+            cidrs: vec!["203.0.113.0/24".to_owned()],
+            ..Default::default()
+        };
+        let env = proxy_env(&profile, &bypass);
         let all = env.iter().find(|(k, _)| k == "ALL_PROXY").unwrap();
         assert_eq!(all.1, "http://user:pw@127.0.0.1:1080");
         let no_proxy = env.iter().find(|(k, _)| k == "NO_PROXY").unwrap();
-        assert!(no_proxy.1.is_empty());
+        assert!(no_proxy.1.contains("203.0.113.0/24"));
+        assert!(no_proxy.1.contains("example.ir"));
+        assert!(no_proxy.1.contains(".ir"));
+    }
+
+    #[test]
+    fn gsettings_array_literal_is_well_formed() {
+        assert_eq!(gsettings_array("a, b ,c"), "['a', 'b', 'c']");
+        assert_eq!(gsettings_array(""), "[]");
     }
 }

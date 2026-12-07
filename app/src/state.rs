@@ -1,4 +1,9 @@
 //! Application state: settings, audit journal, background jobs and the shell layout.
+//!
+//! The shell is deliberately thin: every security-relevant decision lives in `aegis-core`
+//! (pure, tested) or in the `probe`/`detect`/`system` adapters. This file wires them to the
+//! UI and keeps the user in control — nothing changes system routing without a deliberate
+//! hold, and every action is written to the hash-chained journal.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -7,43 +12,46 @@ use std::time::{Duration, Instant};
 
 use aegis_core::{
     audit::{AuditActor, AuditKind, AuditSeverity, AuditStore, NewAuditEvent},
-    clock, features, regions, settings as core_settings, PermissionState, ProxyKind, ProxyProfile,
-    RegionProfile, Settings,
+    clock, features, regions, settings as core_settings, Detected, PermissionState, ProxyKind,
+    ProxyProfile, RegionProfile, RouteDecision, Settings,
 };
 use eframe::egui::{self, Rounding, Stroke};
 
 use crate::widgets::{HoldState, Tone};
-use crate::{paint, probe, system, theme, widgets};
+use crate::{detect, paint, probe, system, theme, widgets};
 
-/// Top-level screens.
+/// Top-level screens, ordered from everyday to advanced.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
-    /// Command center.
-    Command,
-    /// Tunnel / proxy.
-    Tunnel,
+    /// The one screen you need day to day: am I covered, and one tap to check.
+    Home,
+    /// Proxy profile, reachability and the OS proxy.
+    Connection,
+    /// Split-tunnel: what stays direct.
+    SplitTunnel,
     /// Per-application scopes.
     Apps,
-    /// Clock & identity.
+    /// Clock & identity alignment.
     Identity,
-    /// Leak proof.
-    Proof,
-    /// Audit journal.
-    Audit,
-    /// Consent & settings.
-    Doors,
+    /// Leak proof matrix and exit quality.
+    Verify,
+    /// The audit journal.
+    Journal,
+    /// Consent, endpoints and preferences.
+    Settings,
 }
 
 impl Screen {
     /// Navigation entries: (screen, label, glyph).
-    pub const ALL: [(Screen, &'static str, &'static str); 7] = [
-        (Screen::Command, "Command", "[>]"),
-        (Screen::Tunnel, "Tunnel", "[=]"),
-        (Screen::Apps, "Apps", "[&]"),
-        (Screen::Identity, "Identity", "[@]"),
-        (Screen::Proof, "Proof", "[#]"),
-        (Screen::Audit, "Audit", "[~]"),
-        (Screen::Doors, "Doors", "[+]"),
+    pub const ALL: [(Screen, &'static str, &'static str); 8] = [
+        (Screen::Home, "Home", "◆"),
+        (Screen::Connection, "Connection", "⇄"),
+        (Screen::SplitTunnel, "Split tunnel", "⇉"),
+        (Screen::Apps, "Apps", "▦"),
+        (Screen::Identity, "Identity", "◷"),
+        (Screen::Verify, "Verify", "✓"),
+        (Screen::Journal, "Journal", "❏"),
+        (Screen::Settings, "Settings", "⚙"),
     ];
 }
 
@@ -62,8 +70,8 @@ impl Protection {
     /// Label for the strip.
     pub fn label(self) -> &'static str {
         match self {
-            Protection::Unprotected => "unprotected",
-            Protection::Partial => "partial",
+            Protection::Unprotected => "not protected",
+            Protection::Partial => "unverified",
             Protection::Protected => "protected",
         }
     }
@@ -107,6 +115,10 @@ pub enum Msg {
     Families(Vec<crate::procscan::Family>),
     /// App launched with a proxy environment.
     Launched(Result<LaunchedApp, String>),
+    /// Environment detection result.
+    Detected(Box<Detected>),
+    /// Split-tunnel route preview.
+    Route(Box<RouteDecision>),
 }
 
 /// A process-family launched through Aegis with the proxy environment applied.
@@ -152,14 +164,14 @@ pub struct AegisApp {
     pub animated: bool,
     /// Last time the screen changed (drives the transition sweep).
     pub screen_switch_at: f64,
-    /// Last screen, to detect switches.
-    pub last_screen: Screen,
     /// Command palette open.
     pub palette_open: bool,
     /// Palette query.
     pub palette_query: String,
     /// Palette selection index.
     pub palette_index: usize,
+    /// Show advanced settings on the Home / Settings screens.
+    pub advanced: bool,
     /// Hold states.
     pub hold_engage: HoldState,
     /// Hold to apply the system proxy.
@@ -182,6 +194,14 @@ pub struct AegisApp {
     pub edit_app_path: String,
     /// Editable custom arguments for app scopes.
     pub edit_app_args: String,
+    /// Editable split-tunnel domain field.
+    pub edit_domain: String,
+    /// Editable split-tunnel CIDR field.
+    pub edit_cidr: String,
+    /// Editable route-preview host field.
+    pub edit_preview_host: String,
+    /// Latest route-preview decision.
+    pub route_preview: Option<RouteDecision>,
     /// Detected process families.
     pub families: Vec<crate::procscan::Family>,
     /// When families were last scanned.
@@ -192,8 +212,14 @@ pub struct AegisApp {
     pub system_proxy_applied: bool,
     /// Active home-country exposure alarm, raised by the latest leak scan.
     pub home_alarm: Option<aegis_core::HomeCountryFinding>,
+    /// What the environment detector last found.
+    pub detected: Option<Detected>,
+    /// When detection last ran.
+    pub detected_at: Option<Instant>,
     /// Whether the auto-guard has already fired this session.
     auto_guard_ran: bool,
+    /// When the guard last ran (for the repeat interval).
+    last_guard: Option<Instant>,
     sender: Sender<Msg>,
     receiver: Receiver<Msg>,
 }
@@ -214,13 +240,14 @@ impl AegisApp {
         });
         let (sender, receiver) = channel();
         let screen = match std::env::var("AEGIS_SCREEN").ok().as_deref() {
-            Some("tunnel") => Screen::Tunnel,
+            Some("connection") => Screen::Connection,
+            Some("split") => Screen::SplitTunnel,
             Some("apps") => Screen::Apps,
             Some("identity") => Screen::Identity,
-            Some("proof") => Screen::Proof,
-            Some("audit") => Screen::Audit,
-            Some("doors") => Screen::Doors,
-            _ => Screen::Command,
+            Some("verify") => Screen::Verify,
+            Some("journal") => Screen::Journal,
+            Some("settings") => Screen::Settings,
+            _ => Screen::Home,
         };
 
         let mut app = Self {
@@ -231,6 +258,10 @@ impl AegisApp {
             edit_pass: settings.proxy.password.clone().unwrap_or_default(),
             edit_app_path: String::new(),
             edit_app_args: String::new(),
+            edit_domain: String::new(),
+            edit_cidr: String::new(),
+            edit_preview_host: "digikala.ir".to_owned(),
+            route_preview: None,
             settings,
             started: Instant::now(),
             audit,
@@ -244,10 +275,10 @@ impl AegisApp {
             events: Vec::new(),
             animated: true,
             screen_switch_at: 0.0,
-            last_screen: screen,
             palette_open: false,
             palette_query: String::new(),
             palette_index: 0,
+            advanced: false,
             hold_engage: HoldState::default(),
             hold_apply: HoldState::default(),
             hold_revert: HoldState::default(),
@@ -258,12 +289,15 @@ impl AegisApp {
             launched: Vec::new(),
             system_proxy_applied: false,
             home_alarm: None,
+            detected: None,
+            detected_at: None,
             auto_guard_ran: false,
+            last_guard: None,
             sender,
             receiver,
         };
         app.seed_audit();
-        app.log("Aegis shell online — pure Rust, no web engine.");
+        app.log("Aegis online — pure Rust, no web engine, no telemetry.");
         app
     }
 
@@ -281,6 +315,29 @@ impl AegisApp {
                 _ => Protection::Partial,
             },
             None => Protection::Partial,
+        }
+    }
+
+    /// A one-line human summary of the current protection state.
+    pub fn status_line(&self) -> String {
+        if !self.settings.allow_network {
+            return "Local-only mode. Probes and proxying are off until you grant network egress."
+                .to_owned();
+        }
+        match &self.report {
+            None => "Nothing verified yet. Run a check to see what your path exposes.".to_owned(),
+            Some(report) => match report.verdict {
+                aegis_core::Verdict::Verified => {
+                    "Last check passed. Re-run it after any change to your network.".to_owned()
+                }
+                aegis_core::Verdict::Attention => {
+                    "A check found something that needs your attention. See Verify.".to_owned()
+                }
+                aegis_core::Verdict::SimulatedPreview => {
+                    "Preview only — no live probe ran.".to_owned()
+                }
+                aegis_core::Verdict::Incomplete => "The last check was incomplete.".to_owned(),
+            },
         }
     }
 
@@ -429,17 +486,36 @@ impl AegisApp {
         Some((label, elapsed))
     }
 
-    /// Auto-guard: once per launch, if enabled and permitted, run a leak scan so Aegis can
-    /// react to the live path — and do nothing when there is nothing to fix. It never
-    /// changes system routing on its own; any privileged repair stays a deliberate hold.
+    /// Auto-guard: if enabled and permitted, run a leak scan at launch and on the chosen
+    /// interval. It reacts to the live path and does nothing when there is nothing to fix.
+    /// It never changes system routing on its own.
     fn auto_guard(&mut self) {
-        if self.auto_guard_ran {
+        if !self.settings.auto_guard || !self.settings.allow_network || self.busy.is_some() {
+            if !self.auto_guard_ran {
+                self.auto_guard_ran = true;
+            }
             return;
         }
-        self.auto_guard_ran = true;
-        if self.settings.auto_guard && self.settings.allow_network && self.busy.is_none() {
-            self.log("Auto-guard armed — checking the live path.");
-            self.start_leak();
+        let now = Instant::now();
+        let due = match (self.auto_guard_ran, self.last_guard) {
+            (false, _) => true,
+            (true, Some(last)) => self
+                .settings
+                .guard_interval
+                .seconds()
+                .map(|secs| now.duration_since(last) >= Duration::from_secs(secs))
+                .unwrap_or(false),
+            (true, None) => true,
+        };
+        if due {
+            if !self.auto_guard_ran {
+                self.log("Auto-guard armed — checking the live path.");
+            } else {
+                self.log("Auto-guard interval reached — re-checking the path.");
+            }
+            self.auto_guard_ran = true;
+            self.last_guard = Some(now);
+            self.start_leak_as(AuditActor::System);
         }
     }
 
@@ -450,64 +526,41 @@ impl AegisApp {
         }
     }
 
-    /// The dedicated, pulsing home-country exposure alarm shown above every screen.
-    fn home_alarm_banner(&mut self, ui: &mut egui::Ui) {
-        let Some(finding) = self.home_alarm.clone() else {
+    /// Run environment detection (smart mode): find an existing VPN/proxy.
+    pub fn start_detect(&mut self) {
+        self.log("Scanning for an existing VPN or proxy…");
+        self.spawn("detect", || {
+            let signals = detect::observe();
+            Msg::Detected(Box::new(aegis_core::env::detect(&signals)))
+        });
+    }
+
+    /// Adopt the detected local proxy as Aegis' own proxy profile.
+    pub fn adopt_detected(&mut self) {
+        let Some(detected) = self.detected.clone() else {
+            self.toast("Run a detection scan first.", Tone::Warn);
             return;
         };
-        let pulse = (ui.input(|i| i.time) as f32 * 3.0).sin() * 0.5 + 0.5;
-        let color = theme::RED;
-        egui::Frame::none()
-            .fill(egui::Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                24 + (pulse * 22.0) as u8,
-            ))
-            .stroke(Stroke::new(
-                2.0_f32,
-                color.linear_multiply(0.65 + pulse * 0.35),
-            ))
-            .rounding(Rounding::same(12.0))
-            .inner_margin(egui::Margin::symmetric(16.0, 12.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (flag_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(36.0, 26.0), egui::Sense::hover());
-                    paint::flag(ui.painter(), flag_rect, &finding.code);
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "HOME-COUNTRY EXPOSURE — {} is still visible",
-                                finding.name
-                            ))
-                            .font(theme::font("mono_bold", 14.0))
-                            .color(color),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Seen via {} · code {} · this is separate from the other checks.",
-                                finding.seen_in.join(", "),
-                                finding.code
-                            ))
-                            .font(theme::mono(11.0))
-                            .color(theme::text_dim()),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::action(ui, "dismiss", false, true).clicked() {
-                            self.dismiss_home_alarm();
-                        }
-                        if widgets::action(ui, "re-scan", true, true).clicked() {
-                            self.start_leak();
-                        }
-                    });
-                });
-            });
-        ui.add_space(10.0);
-        ui.ctx().request_repaint();
+        let Some((host, port)) = aegis_core::env::adopt_endpoint(&detected) else {
+            self.toast("That provider cannot be adopted directly.", Tone::Warn);
+            return;
+        };
+        self.settings.proxy.host = host.clone();
+        self.settings.proxy.port = port;
+        self.settings.proxy.kind = ProxyKind::Socks5;
+        self.edit_host = host.clone();
+        self.edit_port = port.to_string();
+        self.save_settings();
+        self.log(format!("Adopted detected proxy {host}:{port}."));
+        self.audit_event(
+            AuditKind::SettingsUpdated,
+            AuditSeverity::Notice,
+            AuditActor::User,
+            "Adopted a detected local proxy.",
+            Some(format!("{host}:{port}")),
+            false,
+        );
+        self.toast(format!("Using the detected proxy {host}:{port}."), Tone::Ok);
     }
 
     /// Test proxy reachability.
@@ -518,7 +571,7 @@ impl AegisApp {
             return;
         }
         if !self.settings.allow_network {
-            self.blocked("Grant network egress in Doors first.", Screen::Doors);
+            self.blocked("Grant network egress in Settings first.", Screen::Settings);
             return;
         }
         self.log(format!("Probing {} …", profile.uri()));
@@ -527,22 +580,27 @@ impl AegisApp {
 
     /// Run the full leak scan.
     pub fn start_leak(&mut self) {
+        self.start_leak_as(AuditActor::User);
+    }
+
+    fn start_leak_as(&mut self, actor: AuditActor) {
         if !self.settings.allow_network {
-            self.blocked("Grant network egress in Doors first.", Screen::Doors);
+            self.blocked("Grant network egress in Settings first.", Screen::Settings);
             return;
         }
         let settings = self.settings.clone();
+        let detected = self.detected.clone();
         self.log("Running leak scan (direct + proxied)…");
         self.audit_event(
             AuditKind::VerificationRun,
             AuditSeverity::Notice,
-            AuditActor::User,
+            actor,
             "Leak scan started.",
             Some(format!("proxy {}", settings.proxy.uri())),
             false,
         );
         self.spawn("leak", move || {
-            Msg::Leak(Box::new(Ok(probe::leak_scan(&settings))))
+            Msg::Leak(Box::new(Ok(probe::leak_scan(&settings, detected))))
         });
     }
 
@@ -553,15 +611,16 @@ impl AegisApp {
             self.toast(error.to_string(), Tone::Alert);
             return;
         }
+        let bypass = self.settings.bypass.clone();
         self.spawn("apply", move || {
-            Msg::System(system::apply_system_proxy(&profile))
+            Msg::System(system::apply_system_proxy(&profile, &bypass))
         });
     }
 
     /// Revert the OS proxy.
     pub fn start_revert(&mut self) {
         self.log("Reverting OS proxy…");
-        self.spawn("revert", move || Msg::System(system::revert_system_proxy()));
+        self.spawn("revert", || Msg::System(system::revert_system_proxy()));
     }
 
     /// Scan host processes and group them into application families.
@@ -576,12 +635,26 @@ impl AegisApp {
         });
     }
 
+    /// Test what the split-tunnel policy decides for a host.
+    pub fn start_route_preview(&mut self) {
+        let host = self.edit_preview_host.trim().to_owned();
+        if host.is_empty() {
+            self.toast("Type a host name to check.", Tone::Warn);
+            return;
+        }
+        let policy = self.settings.bypass.clone();
+        self.spawn("route", move || {
+            let decision = policy.decide(&host, None);
+            Msg::Route(Box::new(decision))
+        });
+    }
+
     /// Launch an executable (and, by inheritance, its whole family) through the proxy.
     pub fn start_launch_app(&mut self, exe: String, label: String) {
         let profile = self.sync_proxy();
         if let Err(error) = profile.validated() {
             self.toast(error.to_string(), Tone::Alert);
-            self.goto(Screen::Tunnel);
+            self.goto(Screen::Connection);
             return;
         }
         let args: Vec<String> = self
@@ -601,9 +674,10 @@ impl AegisApp {
         );
         let name = label.clone();
         let proxy = profile.uri();
+        let bypass = self.settings.bypass.clone();
         self.spawn("launch", move || {
             Msg::Launched(
-                system::launch_with_proxy(&exe, &args, &profile).map(|pid| LaunchedApp {
+                system::launch_with_proxy(&exe, &args, &profile, &bypass).map(|pid| LaunchedApp {
                     pid,
                     name,
                     at: Instant::now(),
@@ -664,8 +738,7 @@ impl AegisApp {
                         self.toast(format!("Proxy unreachable: {}", result.detail), Tone::Alert);
                     }
                     self.reach = Some(result);
-                    self.busy = None;
-                    self.busy_since = None;
+                    self.finish_job();
                 }
                 Ok(Msg::Leak(result)) => {
                     match *result {
@@ -730,8 +803,7 @@ impl AegisApp {
                         }
                         Err(error) => self.toast(format!("Leak scan failed: {error}"), Tone::Alert),
                     }
-                    self.busy = None;
-                    self.busy_since = None;
+                    self.finish_job();
                 }
                 Ok(Msg::System(result)) => {
                     match result {
@@ -741,8 +813,7 @@ impl AegisApp {
                         }
                         Err(error) => self.toast(format!("Operation failed: {error}"), Tone::Alert),
                     }
-                    self.busy = None;
-                    self.busy_since = None;
+                    self.finish_job();
                 }
                 Ok(Msg::Families(families)) => {
                     let count = families.len();
@@ -750,8 +821,7 @@ impl AegisApp {
                     self.toast(format!("Found {count} application families."), Tone::Info);
                     self.families = families;
                     self.families_scanned_at = Some(Instant::now());
-                    self.busy = None;
-                    self.busy_since = None;
+                    self.finish_job();
                 }
                 Ok(Msg::Launched(result)) => {
                     match result {
@@ -777,8 +847,34 @@ impl AegisApp {
                         }
                         Err(error) => self.toast(format!("Launch failed: {error}"), Tone::Alert),
                     }
-                    self.busy = None;
-                    self.busy_since = None;
+                    self.finish_job();
+                }
+                Ok(Msg::Detected(detected)) => {
+                    let summary = detected.summary.clone();
+                    self.log(format!("[detect] {summary}"));
+                    if detected.kind != aegis_core::VpnKind::None {
+                        self.audit_event(
+                            AuditKind::Diagnostics,
+                            AuditSeverity::Notice,
+                            AuditActor::System,
+                            "Existing tunnel detected.",
+                            Some(summary.clone()),
+                            false,
+                        );
+                    }
+                    self.detected = Some(*detected);
+                    self.detected_at = Some(Instant::now());
+                    self.toast(summary, Tone::Info);
+                    self.finish_job();
+                }
+                Ok(Msg::Route(decision)) => {
+                    self.log(format!(
+                        "Route preview: {} ({})",
+                        decision.route.label(),
+                        decision.reason
+                    ));
+                    self.route_preview = Some(*decision);
+                    self.finish_job();
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
@@ -789,35 +885,41 @@ impl AegisApp {
         }
     }
 
+    fn finish_job(&mut self) {
+        self.busy = None;
+        self.busy_since = None;
+    }
+
     // --------------------------------------------------------------- painting
 
     fn top_strip(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("strip")
-            .exact_height(58.0)
+            .exact_height(60.0)
             .frame(
                 egui::Frame::none()
-                    .fill(theme::glass(12))
-                    .inner_margin(egui::Margin::symmetric(18.0, 0.0)),
+                    .fill(theme::BG1)
+                    .inner_margin(egui::Margin::symmetric(18.0, 0.0))
+                    .stroke(Stroke::new(1.0_f32, theme::line())),
             )
             .show(ctx, |ui| {
                 let strip_rect = ui.max_rect();
                 let width = ui.available_width();
-                let tight = width < 1200.0;
-                let very_tight = width < 980.0;
+                let tight = width < 1180.0;
+                let very_tight = width < 940.0;
                 ui.horizontal_centered(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-                    paint::shield_glyph(ui.painter(), rect.center(), 26.0, theme::VIOLET);
+                    paint::shield_glyph(ui.painter(), rect.center(), 26.0, theme::BRAND);
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("NERDY PRINCE")
-                            .font(theme::display(17.0))
+                        egui::RichText::new("AEGIS")
+                            .font(theme::display(18.0))
                             .color(theme::TEXT),
                     );
                     ui.label(
-                        egui::RichText::new("AEGIS")
-                            .font(theme::font("mono_bold", 11.0))
-                            .color(theme::MAGENTA),
+                        egui::RichText::new("by Nerdy Prince")
+                            .font(theme::font("mono", 10.0))
+                            .color(theme::text_faint()),
                     );
 
                     ui.add_space(18.0);
@@ -826,13 +928,15 @@ impl AegisApp {
                     if self.home_alarm.is_some() {
                         widgets::chip(ui, Tone::Alert, "home leak");
                     }
+                    if self.settings.bypass.enabled && !tight {
+                        widgets::chip(ui, Tone::Info, "split tunnel");
+                    }
                     if !tight {
                         if self.settings.allow_network {
                             widgets::chip(ui, Tone::Warn, "egress open");
                         } else {
                             widgets::chip(ui, Tone::Ok, "local only");
                         }
-                        widgets::chip(ui, Tone::Info, "no telemetry");
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -853,46 +957,39 @@ impl AegisApp {
                             );
                             ui.add_space(8.0);
                         }
-                        if ui.selectable_label(!self.animated, " FX ").clicked() {
-                            self.animated = !self.animated;
+                        if ui.selectable_label(self.advanced, " Advanced ").clicked() {
+                            self.advanced = !self.advanced;
                             self.toast(
-                                if self.animated {
-                                    "Animations on."
+                                if self.advanced {
+                                    "Advanced settings shown."
                                 } else {
-                                    "Animations off — CPU near idle."
+                                    "Simple view — essentials only."
                                 },
                                 Tone::Info,
                             );
                         }
                         ui.add_space(8.0);
-                        // Live activity read-out — the user always knows what is running.
                         if let Some((label, elapsed)) = self.busy_elapsed() {
                             ui.label(
                                 egui::RichText::new(format!("{:.1}s", elapsed))
                                     .font(theme::mono(12.0))
-                                    .color(theme::VIOLET_HI),
+                                    .color(theme::BRAND_HI),
                             );
                             ui.add_space(6.0);
                             ui.label(
                                 egui::RichText::new(label.to_uppercase())
                                     .font(theme::font("mono_bold", 11.0))
-                                    .color(theme::CYAN),
+                                    .color(theme::SAFE),
                             );
                             ui.add_space(2.0);
-                            widgets::spinner(ui, 18.0, theme::CYAN);
+                            widgets::spinner(ui, 18.0, theme::SAFE);
                         } else {
                             ui.label(
-                                egui::RichText::new("IDLE")
+                                egui::RichText::new("idle")
                                     .font(theme::font("mono", 10.5))
                                     .color(theme::text_faint()),
                             );
-                            ui.add_space(4.0);
-                            ui.painter().circle_filled(
-                                egui::pos2(ui.cursor().left() + 3.0, ui.cursor().center().y),
-                                3.0,
-                                theme::CYAN.linear_multiply(0.7),
-                            );
-                            ui.add_space(12.0);
+                            ui.add_space(10.0);
                             if !tight {
                                 ui.label(
                                     egui::RichText::new("Ctrl K")
@@ -912,15 +1009,14 @@ impl AegisApp {
                     );
                     let time = ui.input(|i| i.time) as f32;
                     let phase = (time * 0.5).fract();
-                    let width = rail.width() * 0.28;
-                    let start = rail.left() + (rail.width() + width) * phase - width;
+                    let bar_width = rail.width() * 0.28;
+                    let start = rail.left() + (rail.width() + bar_width) * phase - bar_width;
                     let bar = egui::Rect::from_min_max(
                         egui::pos2(start.max(rail.left()), rail.top()),
-                        egui::pos2((start + width).min(rail.right()), rail.bottom()),
+                        egui::pos2((start + bar_width).min(rail.right()), rail.bottom()),
                     );
                     ui.painter()
-                        .rect_filled(bar, Rounding::same(1.0), theme::CYAN);
-                    theme::glow(ui.painter(), bar, Rounding::same(1.0), theme::CYAN, 3);
+                        .rect_filled(bar, Rounding::same(1.0), theme::BRAND);
                     ctx.request_repaint();
                 }
             });
@@ -928,39 +1024,38 @@ impl AegisApp {
 
     fn nav(&mut self, ctx: &egui::Context) {
         let nav_width = if ctx.screen_rect().width() < 1024.0 {
-            176.0
+            190.0
         } else {
-            214.0
+            224.0
         };
         egui::SidePanel::left("nav")
             .exact_width(nav_width)
             .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(theme::glass(8))
-                    .inner_margin(egui::Margin::symmetric(12.0, 14.0)),
+                    .fill(theme::BG1)
+                    .inner_margin(egui::Margin::symmetric(12.0, 14.0))
+                    .stroke(Stroke::new(1.0_f32, theme::line())),
             )
             .show(ctx, |ui| {
-                // A nested bottom panel reserves the footer's space first, so the
-                // scrolling item list can never overflow into it on short windows.
                 egui::TopBottomPanel::bottom("nav_footer")
-                    .exact_height(66.0)
+                    .exact_height(70.0)
                     .show_separator_line(false)
                     .frame(egui::Frame::none())
                     .show_inside(ui, |ui| {
                         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                             let chain = if self.audit.chain_valid() {
-                                "chain intact"
+                                "journal intact"
                             } else {
-                                "chain broken"
+                                "journal broken"
                             };
                             ui.label(
-                                egui::RichText::new(format!("journal · {chain}"))
+                                egui::RichText::new(chain)
                                     .font(theme::font("mono", 9.0))
                                     .color(if self.audit.chain_valid() {
-                                        theme::CYAN
+                                        theme::SAFE
                                     } else {
-                                        theme::RED
+                                        theme::DANGER
                                     }),
                             );
                             ui.add_space(3.0);
@@ -994,53 +1089,6 @@ impl AegisApp {
             });
     }
 
-    fn log_panel(&mut self, ctx: &egui::Context) {
-        let height = (ctx.screen_rect().height() * 0.17).clamp(96.0, 150.0);
-        egui::TopBottomPanel::bottom("log")
-            .exact_height(height)
-            .frame(
-                egui::Frame::none()
-                    .fill(theme::glass(8))
-                    .inner_margin(egui::Margin::symmetric(18.0, 8.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    theme::section_label(ui, "telegraph");
-                    ui.label(
-                        egui::RichText::new("● live")
-                            .font(theme::font("mono", 10.0))
-                            .color(theme::RED),
-                    );
-                    if let Some(busy) = &self.busy {
-                        ui.label(
-                            egui::RichText::new(format!("· {busy} running…"))
-                                .font(theme::font("mono", 10.0))
-                                .color(theme::VIOLET_HI),
-                        );
-                    }
-                });
-                ui.add_space(2.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (time, text) in &self.events {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(time)
-                                        .font(theme::mono(11.0))
-                                        .color(theme::text_faint()),
-                                );
-                                ui.label(
-                                    egui::RichText::new(text)
-                                        .font(theme::mono(11.5))
-                                        .color(theme::text_dim()),
-                                );
-                            });
-                        }
-                    });
-            });
-    }
-
     fn toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts.retain(|toast| toast.until > now);
@@ -1048,10 +1096,9 @@ impl AegisApp {
             return;
         }
         let screen = ctx.screen_rect();
-        // Top-right, just under the top strip, so results are impossible to miss.
         egui::Area::new(egui::Id::new("toasts"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.right() - 386.0, screen.top() + 70.0))
+            .fixed_pos(egui::pos2(screen.right() - 396.0, screen.top() + 72.0))
             .show(ctx, |ui| {
                 for toast in self.toasts.iter().rev().take(5) {
                     let age = now.saturating_duration_since(toast.born).as_secs_f64();
@@ -1063,17 +1110,12 @@ impl AegisApp {
                         .clamp(0.0, 1.0);
                     let color = toast.tone.color();
                     egui::Frame::none()
-                        .fill(egui::Color32::from_rgba_unmultiplied(
-                            20,
-                            12,
-                            36,
-                            (240.0 * slide) as u8,
-                        ))
+                        .fill(theme::SURFACE2)
                         .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.8)))
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(egui::Margin::symmetric(15.0, 11.0))
                         .show(ui, |ui| {
-                            ui.set_width(330.0);
+                            ui.set_width(340.0);
                             ui.horizontal(|ui| {
                                 ui.painter().circle_filled(
                                     egui::pos2(ui.cursor().left() + 4.0, ui.cursor().center().y),
@@ -1105,10 +1147,6 @@ impl AegisApp {
         paint::background(ctx);
         self.top_strip(ctx);
         self.nav(ctx);
-        self.log_panel(ctx);
-
-        // Screen switch sweep: a bright line that crosses the viewport for ~0.5s.
-        self.last_screen = self.screen;
 
         egui::CentralPanel::default()
             .frame(
@@ -1122,41 +1160,25 @@ impl AegisApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.screen {
-                        Screen::Command => crate::screens::command(self, ui),
-                        Screen::Tunnel => crate::screens::tunnel(self, ui),
+                        Screen::Home => crate::screens::home(self, ui),
+                        Screen::Connection => crate::screens::connection(self, ui),
+                        Screen::SplitTunnel => crate::screens::split_tunnel(self, ui),
                         Screen::Apps => crate::screens::apps(self, ui),
                         Screen::Identity => crate::screens::identity(self, ui),
-                        Screen::Proof => crate::screens::proof(self, ui),
-                        Screen::Audit => crate::screens::audit(self, ui),
-                        Screen::Doors => crate::screens::doors(self, ui),
+                        Screen::Verify => crate::screens::verify(self, ui),
+                        Screen::Journal => crate::screens::journal(self, ui),
+                        Screen::Settings => crate::screens::settings(self, ui),
                     });
 
-                // Screen transition sweep.
                 let now = ui.input(|i| i.time);
                 let age = now - self.screen_switch_at;
                 if (0.0..0.5).contains(&age) {
                     let t = (age / 0.5) as f32;
                     let x = panel.left() + panel.width() * t;
-                    let color = theme::VIOLET_HI.linear_multiply(1.0 - t);
+                    let color = theme::BRAND_HI.linear_multiply(1.0 - t);
                     ui.painter().line_segment(
                         [egui::pos2(x, panel.top()), egui::pos2(x, panel.bottom())],
                         Stroke::new(2.0_f32, color),
-                    );
-                    ctx.request_repaint();
-                }
-
-                // While a job runs, a subtle moving scan wash makes progress tangible.
-                if self.busy.is_some() {
-                    let t = (now as f32 * 0.35).fract();
-                    let x = panel.left() + (panel.width() + 220.0) * t - 220.0;
-                    let wash = egui::Rect::from_min_max(
-                        egui::pos2(x, panel.top()),
-                        egui::pos2((x + 160.0).min(panel.right()), panel.bottom()),
-                    );
-                    ui.painter().rect_filled(
-                        wash,
-                        Rounding::same(0.0),
-                        egui::Color32::from_rgba_unmultiplied(42, 232, 255, 10),
                     );
                     ctx.request_repaint();
                 }
@@ -1170,6 +1192,66 @@ impl AegisApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
+
+    /// The dedicated, pulsing home-country exposure alarm shown above every screen.
+    fn home_alarm_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(finding) = self.home_alarm.clone() else {
+            return;
+        };
+        let pulse = (ui.input(|i| i.time) as f32 * 3.0).sin() * 0.5 + 0.5;
+        let color = theme::DANGER;
+        egui::Frame::none()
+            .fill(egui::Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                22 + (pulse * 20.0) as u8,
+            ))
+            .stroke(Stroke::new(
+                1.6_f32,
+                color.linear_multiply(0.6 + pulse * 0.4),
+            ))
+            .rounding(Rounding::same(14.0))
+            .inner_margin(egui::Margin::symmetric(16.0, 13.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (flag_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(36.0, 26.0), egui::Sense::hover());
+                    paint::flag(ui.painter(), flag_rect, &finding.code);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "HOME-COUNTRY EXPOSURE — {} is still visible",
+                                finding.name
+                            ))
+                            .font(theme::font("mono_bold", 14.0))
+                            .color(color),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Seen via {} · code {} · this is separate from the other checks.",
+                                finding.seen_in.join(", "),
+                                finding.code
+                            ))
+                            .font(theme::mono(11.0))
+                            .color(theme::text_dim()),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::action(ui, "dismiss", false, true).clicked() {
+                            self.dismiss_home_alarm();
+                        }
+                        if widgets::action(ui, "re-check", true, true).clicked() {
+                            self.start_leak();
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
+        ui.ctx().request_repaint();
+    }
 }
 
 impl eframe::App for AegisApp {
@@ -1181,11 +1263,24 @@ impl eframe::App for AegisApp {
 // --------------------------------------------------------------------- helpers
 
 fn default_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("AEGIS_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("nerdy-prince-aegis")
+}
+
+/// The data directory (honours `AEGIS_DATA_DIR`, then XDG, then `~/.local/share`).
+pub fn data_dir() -> PathBuf {
+    default_data_dir()
+}
+
+/// Read and validate the persisted settings from `dir`, defaulting on any problem.
+pub fn read_settings(dir: &Path) -> Settings {
+    load_settings(dir)
 }
 
 fn load_settings(dir: &Path) -> Settings {
@@ -1215,7 +1310,7 @@ pub const PROXY_KINDS: [(ProxyKind, &str); 3] = [
     (ProxyKind::Https, "HTTPS"),
 ];
 
-/// Draw a titled glass card and return its inner response.
+/// Draw a titled surface card and return its inner response.
 pub fn card<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -1227,8 +1322,8 @@ pub fn card<R>(
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(title.to_uppercase())
-                    .font(theme::font("mono_bold", 12.0))
+                egui::RichText::new(title)
+                    .font(theme::font("inter_sb", 14.0))
                     .color(tone.color()),
             );
             let remaining = ui.available_width();
@@ -1244,7 +1339,7 @@ pub fn card<R>(
                 );
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         result = Some(add(ui));
     });
     result.expect("card content ran")
@@ -1254,7 +1349,7 @@ pub fn card<R>(
 pub fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
-            .font(theme::font("mono", 10.0))
+            .font(theme::mono(10.0))
             .color(theme::text_faint()),
     );
 }
@@ -1296,16 +1391,16 @@ mod tests {
     }
 
     #[test]
-    fn blocked_action_routes_the_user_to_doors() {
+    fn blocked_action_routes_the_user_to_settings() {
         let ctx = egui::Context::default();
         let mut app = AegisApp::build(&ctx, temp_dir("blocked"));
         app.settings.allow_network = false;
-        app.screen = Screen::Proof;
+        app.screen = Screen::Verify;
         app.start_leak();
         assert_eq!(
             app.screen,
-            Screen::Doors,
-            "a blocked action must open Doors"
+            Screen::Settings,
+            "a blocked action must open Settings"
         );
         assert!(
             !app.toasts.is_empty(),
@@ -1318,11 +1413,11 @@ mod tests {
     fn palette_enter_dispatches_a_command() {
         let ctx = egui::Context::default();
         let mut app = AegisApp::build(&ctx, temp_dir("palette"));
-        app.screen = Screen::Audit;
+        app.screen = Screen::Journal;
         app.palette_open = true;
         let _ = ctx.run(key_event(egui::Key::Enter), |ctx| app.ui(ctx));
-        // The first palette entry is "Go: Command Center".
-        assert_eq!(app.screen, Screen::Command);
+        // The first palette entry is "Go: Home".
+        assert_eq!(app.screen, Screen::Home);
         assert!(
             !app.palette_open,
             "the palette must close after running a command"

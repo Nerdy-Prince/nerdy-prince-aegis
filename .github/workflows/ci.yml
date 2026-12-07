@@ -33,7 +33,7 @@ jobs:
         run: git diff --exit-code -- src/lib/bindings
 
   app:
-    name: app (pure Rust · fmt · build)
+    name: app (pure Rust · fmt · clippy · test · build)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +49,10 @@ jobs:
             libwayland-dev libasound2-dev pkg-config
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Clippy (app)
+        run: cargo clippy -p aegis-app --all-targets -- -D warnings
+      - name: Tests (app · widget interaction + screens)
+        run: cargo test -p aegis-app
       - name: Build
         run: cargo build -p aegis-app --release
 

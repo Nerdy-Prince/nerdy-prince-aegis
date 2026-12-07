@@ -1,4 +1,8 @@
-//! Reusable Aegis widgets, custom-painted with clear hover/press/hold feedback.
+//! Reusable Aegis widgets: calm surfaces, clear hover/press, and honest states.
+//!
+//! The look is minimal — thin borders, soft fills, one accent. The *behaviour* is not
+//! minimal: every control reports what it can do, switches animate, hold-to-confirm shows
+//! real progress, and a locked control explains itself instead of silently doing nothing.
 
 use eframe::egui::{self, Color32, Margin, Response, Rounding, Sense, Stroke, Ui};
 
@@ -7,13 +11,13 @@ use crate::theme;
 /// Semantic tone for chips and buttons.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Confirmed safety (cyan).
+    /// Confirmed safety (green).
     Ok,
     /// Warning (amber).
     Warn,
     /// Danger (red).
     Alert,
-    /// Informational (violet).
+    /// Informational (brand indigo).
     Info,
     /// Neutral.
     Muted,
@@ -23,49 +27,59 @@ impl Tone {
     /// The accent colour for this tone.
     pub fn color(self) -> Color32 {
         match self {
-            Tone::Ok => theme::CYAN,
-            Tone::Warn => theme::AMBER,
-            Tone::Alert => theme::RED,
-            Tone::Info => theme::VIOLET_HI,
+            Tone::Ok => theme::SAFE,
+            Tone::Warn => theme::WARN,
+            Tone::Alert => theme::DANGER,
+            Tone::Info => theme::BRAND_HI,
             Tone::Muted => theme::text_faint(),
         }
     }
 }
 
-/// A glass card frame.
+/// A calm raised card.
 pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(theme::glass(14))
+        .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::line()))
-        .rounding(Rounding::same(12.0))
-        .inner_margin(Margin::same(16.0))
+        .rounding(Rounding::same(16.0))
+        .inner_margin(Margin::same(20.0))
 }
 
-/// A denser glass frame for list rows.
+/// A denser surface for list rows.
 pub fn row_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(theme::glass(9))
+        .fill(theme::surface(22))
         .stroke(Stroke::new(1.0_f32, theme::line()))
-        .rounding(Rounding::same(9.0))
-        .inner_margin(Margin::symmetric(12.0, 9.0))
+        .rounding(Rounding::same(11.0))
+        .inner_margin(Margin::symmetric(14.0, 11.0))
 }
 
-/// A small status chip with a coloured dot. Warn/Alert pulse gently.
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgba_unmultiplied(
+        egui::lerp(a.r() as f32..=b.r() as f32, t) as u8,
+        egui::lerp(a.g() as f32..=b.g() as f32, t) as u8,
+        egui::lerp(a.b() as f32..=b.b() as f32, t) as u8,
+        egui::lerp(a.a() as f32..=b.a() as f32, t) as u8,
+    )
+}
+
+/// A small pill with a coloured dot. Warn/alert pills pulse very gently.
 pub fn chip(ui: &mut Ui, tone: Tone, text: &str) -> Response {
     let font = theme::font("mono", 10.5);
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_uppercase(), font, tone.color());
-    let size = egui::vec2(galley.size().x + 30.0, 22.0);
+    let size = egui::vec2(galley.size().x + 30.0, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let time = ui.input(|i| i.time);
-    let pulse = ((time * 2.4).sin() as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
+    let pulse = ((time * 2.2).sin() as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
     let alpha = match tone {
-        Tone::Warn | Tone::Alert => 26.0 + 22.0 * pulse,
-        _ => 26.0,
+        Tone::Warn | Tone::Alert => 22.0 + 16.0 * pulse,
+        _ => 22.0,
     };
     let painter = ui.painter();
-    let rounding = Rounding::same(6.0);
+    let rounding = Rounding::same(7.0);
     let color = tone.color();
     painter.rect_filled(
         rect,
@@ -75,7 +89,7 @@ pub fn chip(ui: &mut Ui, tone: Tone, text: &str) -> Response {
     painter.rect_stroke(
         rect,
         rounding,
-        Stroke::new(1.0_f32, color.linear_multiply(0.6)),
+        Stroke::new(1.0_f32, color.linear_multiply(0.5)),
     );
     painter.circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 2.6, color);
     painter.galley(
@@ -125,7 +139,7 @@ pub fn data_row(ui: &mut Ui, label: &str, value: &str, tone: Tone) {
 
 /// A custom switch with an animated knob and hover feedback.
 pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> bool {
-    let desired = egui::vec2(46.0, 24.0);
+    let desired = egui::vec2(46.0, 26.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -143,33 +157,27 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> bool {
         .animate_bool(response.id.with("h"), enabled && response.hovered());
 
     let painter = ui.painter();
-    let rounding = Rounding::same(12.0);
-    let off_track = theme::glass((16.0 + 12.0 * hover) as u8);
-    let on_track = Color32::from_rgba_unmultiplied(42, 232, 255, (46.0 + 40.0 * hover) as u8);
-    let track = lerp_color(off_track, on_track, t);
-    let border = lerp_color(theme::line(), theme::CYAN, t);
+    let rounding = Rounding::same(13.0);
+    let off_track = theme::surface((26.0 + 14.0 * hover) as u8);
+    let on_track = theme::SAFE.gamma_multiply(0.85);
+    let track = lerp_color(
+        off_track,
+        Color32::from_rgba_unmultiplied(on_track.r(), on_track.g(), on_track.b(), 90),
+        t,
+    );
+    let border = lerp_color(theme::line_strong(), theme::SAFE, t);
     painter.rect_filled(rect, rounding, track);
     painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, border));
     let knob_x = egui::lerp((rect.left() + 13.0)..=(rect.right() - 13.0), t);
     painter.circle_filled(
         egui::pos2(knob_x, rect.center().y),
-        8.0,
-        lerp_color(theme::text_faint(), theme::CYAN, t),
+        9.0,
+        lerp_color(theme::text_faint(), theme::SAFE, t),
     );
     if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     toggled
-}
-
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    Color32::from_rgba_unmultiplied(
-        egui::lerp(a.r() as f32..=b.r() as f32, t) as u8,
-        egui::lerp(a.g() as f32..=b.g() as f32, t) as u8,
-        egui::lerp(a.b() as f32..=b.b() as f32, t) as u8,
-        egui::lerp(a.a() as f32..=b.a() as f32, t) as u8,
-    )
 }
 
 /// Progress/state for a hold-to-confirm control.
@@ -192,8 +200,8 @@ pub fn hold_to_confirm(
     enabled: bool,
     tone: Tone,
 ) -> bool {
-    let width = ui.available_width().min(420.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 62.0), Sense::click_and_drag());
+    let width = ui.available_width().min(460.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 64.0), Sense::click_and_drag());
     if enabled {
         response
             .clone()
@@ -223,15 +231,15 @@ pub fn hold_to_confirm(
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), enabled && response.hovered());
-    let rounding = Rounding::same(11.0);
+    let rounding = Rounding::same(13.0);
     let painter = ui.painter();
 
     let base = if !enabled {
-        theme::glass(8)
+        theme::surface(10)
     } else if held {
-        Color32::from_rgba_unmultiplied(169, 112, 255, 42)
+        Color32::from_rgba_unmultiplied(tone.color().r(), tone.color().g(), tone.color().b(), 34)
     } else {
-        theme::glass((14.0 + 10.0 * hover) as u8)
+        theme::surface((22.0 + 10.0 * hover) as u8)
     };
     painter.rect_filled(rect, rounding, base);
 
@@ -247,22 +255,22 @@ pub fn hold_to_confirm(
                 tone.color().r(),
                 tone.color().g(),
                 tone.color().b(),
-                70,
+                60,
             ),
         );
     }
     if enabled && (response.hovered() || held) {
-        theme::glow(painter, rect, rounding, tone.color(), 6);
+        theme::glow(painter, rect, rounding, tone.color(), 5);
     }
     let border = if held {
         tone.color()
     } else {
         lerp_color(theme::line_strong(), tone.color(), hover)
     };
-    painter.rect_stroke(rect, rounding, Stroke::new(1.4_f32, border));
+    painter.rect_stroke(rect, rounding, Stroke::new(1.3_f32, border));
 
     // progress ring
-    let center = egui::pos2(rect.left() + 31.0, rect.center().y);
+    let center = egui::pos2(rect.left() + 32.0, rect.center().y);
     painter.circle_stroke(center, 14.0, Stroke::new(2.0_f32, theme::line_strong()));
     if state.progress > 0.0 {
         crate::paint::arc(
@@ -297,9 +305,9 @@ pub fn hold_to_confirm(
             tone.color(),
         )
     } else if hinting {
-        (format!("{label} — KEEP HOLDING"), theme::AMBER)
+        (format!("{label} — KEEP HOLDING"), theme::WARN)
     } else {
-        (label.to_uppercase(), tone.color().linear_multiply(0.9))
+        (label.to_uppercase(), tone.color().linear_multiply(0.95))
     };
     painter.text(
         egui::pos2(center.x + 28.0, rect.center().y - 8.0),
@@ -323,8 +331,8 @@ pub fn hold_to_confirm(
     if response.has_focus() {
         painter.rect_stroke(
             rect.expand(2.0),
-            Rounding::same(13.0),
-            Stroke::new(1.0_f32, theme::CYAN),
+            Rounding::same(15.0),
+            Stroke::new(1.0_f32, theme::BRAND_HI),
         );
     }
     if held || hinting || hover > 0.01 {
@@ -336,14 +344,13 @@ pub fn hold_to_confirm(
 /// A primary/secondary action button with hover and press feedback.
 ///
 /// A *locked* (`enabled == false`) button is still clickable: the click is reported so the
-/// caller can explain **why** the action is gated instead of silently doing nothing. That is
-/// the difference between a dead UI and one that tells the user what to do next.
+/// caller can explain **why** the action is gated instead of silently doing nothing.
 pub fn action(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> Response {
-    let font = theme::font("mono_bold", 12.0);
+    let font = theme::font("inter_sb", 12.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_uppercase(), font, theme::TEXT);
-    let size = egui::vec2(galley.size().x + 32.0, 34.0);
+        .layout_no_wrap(text.to_owned(), font, theme::TEXT);
+    let size = egui::vec2(galley.size().x + 34.0, 36.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.clone().on_hover_cursor(if enabled {
         egui::CursorIcon::PointingHand
@@ -354,16 +361,16 @@ pub fn action(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> Response
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    // A short, decaying shake when a locked button is clicked.
-    let shake_at = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<f64>(response.id.with("shake")))
-        .unwrap_or(f64::NEG_INFINITY);
+
     if !enabled && response.clicked() {
         let now = ui.input(|i| i.time);
         ui.ctx()
             .data_mut(|d| d.insert_temp(response.id.with("shake"), now));
     }
+    let shake_at = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<f64>(response.id.with("shake")))
+        .unwrap_or(f64::NEG_INFINITY);
     let now = ui.input(|i| i.time);
     let shake_t = ((now - shake_at) / 0.4).clamp(0.0, 1.0);
     let shake = if shake_t < 1.0 && !enabled {
@@ -375,65 +382,50 @@ pub fn action(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> Response
         ui.ctx().request_repaint();
     }
 
-    let rounding = Rounding::same(8.0);
+    let rounding = Rounding::same(10.0);
     let painter = ui.painter();
     let (fill, border) = if !enabled {
         (
-            theme::glass((8.0 + 12.0 * hover) as u8),
-            lerp_color(theme::line(), theme::AMBER, hover * 0.6),
+            theme::surface((10.0 + 10.0 * hover) as u8),
+            lerp_color(theme::line(), theme::WARN, hover * 0.5),
         )
     } else if primary {
         (
-            Color32::from_rgba_unmultiplied(169, 112, 255, (52.0 + 40.0 * hover) as u8),
-            theme::VIOLET_HI,
+            Color32::from_rgba_unmultiplied(0x73, 0x7b, 0xf6, (150.0 + 70.0 * hover) as u8),
+            theme::BRAND_HI,
         )
     } else {
         (
-            theme::glass((12.0 + 18.0 * hover) as u8),
+            theme::surface((26.0 + 16.0 * hover) as u8),
             lerp_color(theme::line(), theme::line_strong(), hover),
         )
     };
     let offset = if pressed && enabled { 1.0 } else { 0.0 };
     let draw_rect = rect.translate(egui::vec2(shake, offset));
     painter.rect_filled(draw_rect, rounding, fill);
-    if (response.hovered() || pressed) && (primary || !enabled) {
-        theme::glow(
-            painter,
-            draw_rect,
-            rounding,
-            if enabled { theme::VIOLET } else { theme::AMBER },
-            5,
-        );
+    if (response.hovered() || pressed) && primary && enabled {
+        theme::glow(painter, draw_rect, rounding, theme::BRAND, 4);
     }
     painter.rect_stroke(
         draw_rect,
         rounding,
-        Stroke::new(if pressed { 1.6 } else { 1.0_f32 }, border),
+        Stroke::new(if pressed { 1.5 } else { 1.0_f32 }, border),
     );
 
     let text_color = if !enabled {
         theme::text_faint()
     } else if pressed {
-        theme::CYAN
+        theme::BRAND_HI
     } else {
         theme::TEXT
     };
-    if enabled {
-        painter.rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(draw_rect.left() + 12.0, draw_rect.center().y - 3.0),
-                egui::vec2(6.0, 6.0),
-            ),
-            Rounding::same(1.5),
-            theme::VIOLET_HI,
-        );
-    } else {
-        // A small padlock: body + shackle.
+    if !enabled {
+        // A small padlock so a locked control is obviously locked.
         let (bx, by) = (draw_rect.left() + 12.0, draw_rect.center().y - 3.0);
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(bx, by + 3.0), egui::vec2(7.0, 6.0)),
             Rounding::same(1.0),
-            theme::AMBER,
+            theme::WARN,
         );
         crate::paint::arc(
             painter,
@@ -441,12 +433,12 @@ pub fn action(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> Response
             2.6,
             std::f32::consts::PI,
             std::f32::consts::PI,
-            Stroke::new(1.2_f32, theme::AMBER),
+            Stroke::new(1.2_f32, theme::WARN),
         );
     }
     painter.galley(
         egui::pos2(
-            draw_rect.center().x - galley.size().x / 2.0 + 6.0,
+            draw_rect.center().x - galley.size().x / 2.0 + if enabled { 0.0 } else { 5.0 },
             draw_rect.center().y - galley.size().y / 2.0,
         ),
         galley,
@@ -456,6 +448,61 @@ pub fn action(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> Response
         ui.ctx().request_repaint();
     }
     response
+}
+
+/// A row of mutually exclusive text buttons (a compact tab / segmented control).
+///
+/// Returns the newly selected index when the user clicks a different one.
+pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        for (index, label) in labels.iter().enumerate() {
+            let active = index == selected;
+            let font = theme::font("inter_m", 12.0);
+            let galley = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), font, theme::TEXT);
+            let size = egui::vec2(galley.size().x + 26.0, 30.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hover = ui
+                .ctx()
+                .animate_bool(response.id.with("h"), response.hovered());
+            let sel = ui.ctx().animate_bool(response.id.with("s"), active);
+            let painter = ui.painter();
+            let rounding = Rounding::same(9.0);
+            let fill = lerp_color(
+                theme::surface((if active { 46.0 } else { 12.0 + 10.0 * hover }) as u8),
+                theme::surface(70),
+                sel,
+            );
+            painter.rect_filled(rect, rounding, fill);
+            painter.rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(
+                    1.0_f32,
+                    lerp_color(theme::line(), theme::line_strong(), sel.max(hover * 0.6)),
+                ),
+            );
+            let color = lerp_color(theme::text_dim(), theme::TEXT, sel.max(hover * 0.5));
+            painter.galley(
+                egui::pos2(
+                    rect.center().x - galley.size().x / 2.0,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                color,
+            );
+            if response.clicked() && !active {
+                chosen = Some(index);
+            }
+            ui.add_space(2.0);
+        }
+    });
+    chosen
 }
 
 /// An indeterminate/rotating spinner. Always requests a repaint while visible.
@@ -485,11 +532,9 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32, height: f32) {
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter();
     let rounding = Rounding::same(height / 2.0);
-    painter.rect_filled(rect, rounding, theme::glass(12));
-    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, theme::line()));
+    painter.rect_filled(rect, rounding, theme::surface(26));
     let time = ui.input(|i| i.time) as f32;
     let (start, span) = if fraction < 0.0 {
-        // Indeterminate: a segment that slides across the track.
         let phase = (time * 0.6).fract();
         (phase * 1.6 - 0.3, 0.34)
     } else {
@@ -502,7 +547,6 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32, height: f32) {
         egui::pos2(max_x.min(rect.right()), rect.bottom() - 1.0),
     );
     painter.rect_filled(bar, rounding, color);
-    theme::glow(painter, bar, rounding, color, 3);
     if fraction < 0.0 || fraction < 1.0 {
         ui.ctx().request_repaint();
     }
@@ -511,18 +555,16 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32, height: f32) {
 /// A full-width alert banner with a title and body.
 pub fn banner(ui: &mut Ui, tone: Tone, title: &str, body: &str) {
     let color = tone.color();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), Sense::hover());
-    let _ = rect;
     egui::Frame::none()
         .fill(Color32::from_rgba_unmultiplied(
             color.r(),
             color.g(),
             color.b(),
-            20,
+            18,
         ))
-        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.7)))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::symmetric(14.0, 12.0))
+        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.6)))
+        .rounding(Rounding::same(12.0))
+        .inner_margin(Margin::symmetric(16.0, 13.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
@@ -554,7 +596,7 @@ pub fn banner(ui: &mut Ui, tone: Tone, title: &str, body: &str) {
 /// A left-aligned navigation entry with animated hover/active states.
 pub fn nav_item(ui: &mut Ui, label: &str, glyph: &str, active: bool) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
     response
         .clone()
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -562,43 +604,42 @@ pub fn nav_item(ui: &mut Ui, label: &str, glyph: &str, active: bool) -> Response
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
     let sel = ui.ctx().animate_bool(response.id.with("s"), active);
-    let rounding = Rounding::same(9.0);
+    let rounding = Rounding::same(10.0);
     let painter = ui.painter();
 
-    let fill_alpha = (10.0 + 12.0 * hover).max(22.0 * sel);
+    let fill_alpha = (12.0 + 12.0 * hover).max(40.0 * sel);
     if fill_alpha > 0.5 {
-        painter.rect_filled(rect, rounding, theme::glass(fill_alpha as u8));
+        painter.rect_filled(rect, rounding, theme::surface(fill_alpha as u8));
     }
     if sel > 0.01 {
         painter.rect_filled(
             egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
             Rounding::same(2.0),
-            theme::VIOLET,
+            theme::BRAND,
         );
-        theme::glow(painter, rect.shrink(1.0), rounding, theme::VIOLET, 4);
     }
     painter.rect_stroke(
         rect,
         rounding,
         Stroke::new(
             1.0_f32,
-            lerp_color(theme::line(), theme::line_strong(), sel.max(hover * 0.7)),
+            lerp_color(theme::line(), theme::line_strong(), sel.max(hover * 0.6)),
         ),
     );
 
-    let accent = lerp_color(theme::text_dim(), theme::VIOLET_HI, sel);
+    let accent = lerp_color(theme::text_dim(), theme::BRAND_HI, sel);
     painter.text(
         egui::pos2(rect.left() + 16.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         glyph,
-        theme::font("mono_bold", 14.0),
+        theme::font("mono_bold", 13.0),
         accent,
     );
     painter.text(
         egui::pos2(rect.left() + 42.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label.to_uppercase(),
-        theme::font("mono", 11.5),
+        label,
+        theme::font("inter_m", 13.0),
         lerp_color(theme::text_dim(), theme::TEXT, sel),
     );
     if hover > 0.01 {
@@ -662,7 +703,7 @@ mod tests {
         let mut on = false;
         let _ = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| {
-                rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(46.0, 24.0));
+                rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(46.0, 26.0));
                 let _ = switch(ui, &mut on, true);
             });
         });
@@ -687,8 +728,8 @@ mod tests {
         let mut rect = Rect::NOTHING;
         let _ = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| {
-                let width = ui.available_width().min(420.0);
-                rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(width, 62.0));
+                let width = ui.available_width().min(460.0);
+                rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(width, 64.0));
                 let _ = hold_to_confirm(ui, "hold", "sub", &mut state, 1.0, true, Tone::Info);
             });
         });
@@ -715,5 +756,32 @@ mod tests {
             }
         }
         assert!(completed, "hold_to_confirm() never completed while held");
+    }
+
+    #[test]
+    fn segmented_reports_a_new_selection() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut second_rect = Rect::NOTHING;
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let start = ui.next_widget_position();
+                let _ = segmented(ui, &["one", "two"], 0);
+                second_rect =
+                    Rect::from_min_size(start + Vec2::new(80.0, 2.0), Vec2::new(40.0, 26.0));
+            });
+        });
+        let mut chosen = None;
+        let _ = ctx.run(press(second_rect.center(), true, 0.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = segmented(ui, &["one", "two"], 0);
+            });
+        });
+        let _ = ctx.run(press(second_rect.center(), false, 0.1), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                chosen = segmented(ui, &["one", "two"], 0);
+            });
+        });
+        assert_eq!(chosen, Some(1), "segmented() did not report a new index");
     }
 }

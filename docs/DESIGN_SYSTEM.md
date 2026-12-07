@@ -1,88 +1,85 @@
-# Design System — "Cyberpunk Radio Demon"
+# Design System — Calm Slate
 
-## 1. Palette
+The v0.6.0 redesign drops the neon "cyberpunk" look for a **calm, minimal** language. A
+security tool should read as steady, not loud: a deep slate background, one restrained
+indigo brand accent, and a strict colour language where **green means a real probe
+passed**.
+
+## 1. Palette (`app/src/theme.rs`)
 
 | Token | Value | Use |
 |-------|-------|-----|
-| `--bg-void` | `#07060A` | app base |
-| `--static-gray` | `#2A2630` | panel strata, dividers |
-| `--blood-red` | `#E0122B` | identity, primary action, energy |
-| `--crimson-deep` | `#7A0A1A` | shadows, pressed states, depth |
-| `--brass-gold` | `#C9A24B` | frames, hairlines, authority type |
-| `--cyan-signal` | `#19F2E6` | **confirmed** safe/verified states only |
-| `--bone` | `#EDE6D8` | primary text |
+| `BG0` | `#0A0B0F` | app base |
+| `BG1` | `#101218` | top bar, nav, panels |
+| `SURFACE` | `#161921` | cards |
+| `SURFACE2` | `#1C202B` | raised surfaces (toasts, swatches) |
+| `BRAND` | `#737BF6` | identity + primary actions (indigo) |
+| `BRAND_HI` | `#9AA1FF` | brand text on dark |
+| `SAFE` | `#34D399` | **confirmed** safety only |
+| `WARN` | `#F5A524` | needs attention |
+| `DANGER` | `#F2555A` | exposed / danger |
+| `TEXT` | `#E7E9EE` | primary text |
 
-Derived tokens live in `src/styles/tokens.css`: glow alphas, panel gradients, bevels,
-spacing scale (4 px base), radii (2–6 px, deco-sharp), z-index scale, motion curves.
+There is exactly **one** identity hue (indigo). The old cyan maps to `SAFE`; violet and
+magenta map to the brand. Colour is information, never decoration.
 
 ## 2. Typography
 
 | Role | Face | Notes |
 |------|------|-------|
-| Display | Poiret One | headlines, screen titles, emblem plate, 0.18–0.32em tracking |
-| Data | JetBrains Mono | timestamps, hashes, metrics, uppercase labels |
-| Body | Inter | prose, labels, buttons |
+| Display | Inter Bold | screen titles, the mark |
+| Body | Inter (Regular / Medium / SemiBold) | prose, labels, buttons |
+| Data | Space Mono | timestamps, hashes, metrics, uppercase eyebrows |
 
-Fluid scale via `clamp()`: 12 / 13 / 15 / 18 / 24 / 34 / 52 px. Persian text uses the
-system stack (no bundled Persian face yet); docs hold the bilingual mission copy.
+Fonts are bundled (`app/assets/fonts/`) — Inter + Space Mono — so nothing is fetched at
+runtime and the app works offline.
 
-## 3. Geometry & ornament
+## 3. Geometry & surface
 
-- Panels: sharp 3 px corners, 1 px gold hairline at 22% opacity, inner top highlight,
-  double-line corner brackets on hero panels.
-- Sunburst: 24-ray radial motif behind the emblem; rings echo broadcast towers.
-- Brass rules: 1 px + 3 px double lines with a centered diamond.
-- Frame: arch (rounded top) around the hero, with a plaque and "ON AIR" lamp.
+- One soft vertical wash plus a whisper of a dot grid; no loud gradients or glows.
+- Cards: 16 px radius, 1 px hairline border, flat `SURFACE` fill. Rows: 11 px.
+- Buttons and inputs: 10–13 px radius, animated hover, 1 px press.
+- The Aegis **mark** is a rounded shield outline with a soft green check — legible at 16 px.
 
-## 4. Components
+## 4. Components (`app/src/widgets.rs`)
 
 | Component | States | Rules |
 |-----------|--------|-------|
-| Button | default / hover / active / focus / disabled / busy | hover = gold sweep; active = 1 px mechanical press; red primary |
-| HoldToConfirm | idle / holding / armed / error | 1.4 s hold, ring progress, keyboard Space/Enter, cancel on Escape/pointerleave |
-| Panel | default / alert / verified / quiet | tone drives border and eyebrow color |
-| StatusStrip | always visible | chips: audit, egress, vault, shield; window controls; drag regions |
-| CommandPalette | closed / open / empty | Ctrl/Cmd+K, listbox semantics, fuzzy filter, arrows + Enter |
-| LogTicker | live / paused | telegraph feed, newest first, severity color, hash short id |
-| Modal | open / closing | focus trap, Esc, restore focus, backdrop |
-| Toggle | on / off / locked | locked state explains *why*; never fake a switch |
-| Toast | info / success / warn | undo action, auto-dismiss 8 s, aria-live |
-| SignalBadge | verified / unverified / unsupported / simulated | cyan only for verified |
-| NavRail | active / hover / stubbed | gold rail line, red active dot |
+| `action` | default / hover / active / focus / locked | locked = padlock + shake + not-allowed cursor; a click still reports so the app can explain *why* |
+| `hold_to_confirm` | idle / holding / armed / cancelled | ring + fill + live %, "KEEP HOLDING" on early release, keyboard Space |
+| `switch` | on / off / hover | animated knob, green when on |
+| `segmented` | selected / hover | compact tab / segmented control |
+| `chip` | ok / warn / alert / info / muted | warn/alert pulse very gently |
+| `banner` | tone | title + plain-language body |
+| `card_frame`, `row_frame`, `metric`, `data_row`, `spinner`, `progress_bar`, `nav_item` | — | shared surfaces |
+
+Headless interaction tests cover `action`, `switch`, `hold_to_confirm` and `segmented`
+(`cargo test -p aegis-app`).
 
 ## 5. Motion
 
-| Moment | Duration | Curve |
-|--------|----------|-------|
-| Hover sweep | 220 ms | ease-out |
-| Panel entry | 600 ms, staggered 60 ms | `cubic-bezier(.16,1,.3,1)` |
-| Hold ring | 1400 ms linear | linear |
-| Route glitch | 180 ms | steps |
-| CRT power-on | 900 ms once | ease-out |
-| Emblem idle | 9 s loop | sine |
+- Hover/press states animate; switches and nav items ease.
+- Busy work shows a sweeping progress rail in the top bar and a live elapsed timer.
+- Everything still works with animation off; turning animation off drops CPU to near idle.
 
-All motion has a reduced-motion variant (no transforms, instant states, static art).
-**Low FX** disables WebGL, grain animation, blur, and non-essential transitions.
+## 6. Screens
 
-## 6. Accessibility
+`Home · Connection · Split tunnel · Apps · Identity · Verify · Journal · Settings`.
 
-- Contrast: bone on void ≈ 15:1; gold on void ≈ 7:1; red reserved for large/bold text.
-- Focus: 2 px cyan ring + 2 px offset, always visible, never removed.
-- Hold interactions also work via keyboard; progress announced via `aria-valuenow`.
-- Ticker is `aria-live="polite"` and pausable; alert entries are `role="alert"`.
-- Palette and modal trap focus and restore it on close.
-- Every icon-only control has an `aria-label` and tooltip.
+- **Home** is the only screen most people need: a status ring, one plain-language
+  sentence, one hold button, and the essentials.
+- Technical screens are one click away; the truly optional (probe endpoints, module map)
+  sit behind the **Advanced** toggle in the top bar.
+- Every screen is reachable from `Ctrl/Cmd+K` (command palette).
 
-## 7. 3D budget
+## 7. Accessibility
 
-| Layer | Cost |
-|-------|------|
-| Sunburst shader plane | 1 draw |
-| Radio rings | 3 draws |
-| Skyline line mesh | 1–2 draws |
-| Dust points | 1 draw |
-| Hero mic + yoke + stand | ~10 draws |
-| Post pass | 1 draw |
+- Contrast: body text on slate ≈ 13:1; brand on slate ≈ 8:1; red reserved for alerts.
+- Focus: a brand ring is always drawn on focused controls.
+- Hold interactions also work with the keyboard; the control shows live progress.
+- Locked controls explain themselves instead of silently doing nothing.
 
-DPR ≤ 1.75, no shadows/env maps, texture memory < 8 MB, RAF paused when hidden,
-55 fps target with automatic DPR/post drop, static SVG fallback under Low FX.
+## 8. Budget
+
+Pure egui shapes — no web engine, no blur passes, no WebGL. Idle memory stays around
+**~50–85 MB RSS** and the binary is ~11 MB. See `docs/STATE.md` for measured numbers.

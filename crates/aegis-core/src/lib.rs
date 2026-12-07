@@ -8,8 +8,11 @@
 //! - [`audit`] — append-only, hash-chained audit journal.
 //! - [`clock`] — DST-aware timezone offset alignment.
 //! - [`countries`] — selectable home countries for exposure alarms.
+//! - [`env`] — detect an existing VPN/proxy and reason about its gaps ("smart mode").
 //! - [`error`] — domain error values with user-facing remediation.
+//! - [`exitq`] — classify exit-node quality from measured reputation signals.
 //! - [`features`] — the scaffolded feature registry shown on the dashboard.
+//! - [`policy`] — split-tunnel decision: tunnel vs direct per destination.
 //! - [`posture`] — classify the live network posture (tunnelled / leaking) from signals.
 //! - [`regions`] — supported exit-region profiles.
 //! - [`report`] — leak-check report types and the honest demo preview.
@@ -22,8 +25,11 @@
 pub mod audit;
 pub mod clock;
 pub mod countries;
+pub mod env;
 pub mod error;
+pub mod exitq;
 pub mod features;
+pub mod policy;
 pub mod posture;
 pub mod proxy;
 pub mod regions;
@@ -37,8 +43,11 @@ pub use audit::{
 };
 pub use clock::ClockAlignment;
 pub use countries::CountryProfile;
+pub use env::{Detected, EnvSignals, VpnKind};
 pub use error::{CoreError, IpcErrorBody};
+pub use exitq::{ExitKind, ExitQuality, ExitSignals};
 pub use features::{FeatureCard, FeatureScope, FeatureState};
+pub use policy::{BypassPolicy, Route, RouteDecision};
 pub use posture::{Posture, PostureAction, PostureSignals, TunnelState};
 pub use proxy::{ProxyKind, ProxyProfile};
 pub use regions::{RegionProfile, DEFAULT_REGION};
@@ -53,6 +62,6 @@ pub const APP_NAME: &str = "Nerdy Prince Aegis";
 /// Version of the domain contract; the shell reports the same workspace version.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The demo build never performs live network checks. This is surfaced in the UI so a
-/// simulated result can never be mistaken for a verified one.
-pub const DEMO_BUILD: bool = true;
+/// Aegis only claims what a real probe showed; this is always `false` in the shipping
+/// build and exists only so downstream code can keep a single honest switch.
+pub const DEMO_BUILD: bool = false;

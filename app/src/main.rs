@@ -1,5 +1,6 @@
 //! Nerdy Prince Aegis — lightweight pure-Rust desktop shell.
 
+mod detect;
 mod paint;
 mod probe;
 mod procscan;
@@ -20,10 +21,14 @@ fn main() -> eframe::Result {
         scan_families();
         return Ok(());
     }
+    if std::env::args().any(|arg| arg == "--detect") {
+        detect_env();
+        return Ok(());
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 900.0])
+            .with_inner_size([1280.0, 840.0])
             .with_min_inner_size([720.0, 520.0])
             .with_title("Nerdy Prince Aegis"),
         ..Default::default()
@@ -38,12 +43,15 @@ fn main() -> eframe::Result {
 
 /// Headless probe self-test (`--selftest`): runs the real reachability and leak checks
 /// and prints them. Used to verify the network code without the GUI.
+///
+/// Reads the persisted settings from the data directory when present, so the scan runs
+/// against the proxy the user actually configured.
 fn selftest() {
     use aegis_core::Settings;
-    let settings = Settings {
-        allow_network: true,
-        ..Default::default()
-    };
+    let data_dir = state::data_dir();
+    let mut settings = state::read_settings(&data_dir);
+    settings.allow_network = true;
+    settings = settings.validated().unwrap_or_default();
 
     println!(
         "host: os={} arch={} mem={}MB cores={}",
@@ -52,6 +60,7 @@ fn selftest() {
         system::total_memory_mb(),
         system::cpu_cores()
     );
+    println!("data: {}", data_dir.display());
     println!("proxy: {}", settings.proxy.uri());
 
     let reach = probe::reachability(&settings.proxy);
@@ -60,11 +69,29 @@ fn selftest() {
         reach.ok, reach.latency_ms, reach.detail
     );
 
-    let report = probe::leak_scan(&settings);
+    let signals = detect::observe();
+    let detected = aegis_core::env::detect(&signals);
+    println!(
+        "detected: kind={:?} target={:?}",
+        detected.kind, detected.target
+    );
+
+    // Exercise the split-tunnel engine for a couple of representative hosts.
+    for host in ["digikala.ir", "google.com", "localhost"] {
+        let decision = settings.bypass.decide(host, None);
+        println!(
+            "route {host} -> {} ({})",
+            decision.route.label(),
+            decision.reason
+        );
+    }
+
+    let report = probe::leak_scan(&settings, Some(detected));
     println!(
         "{}",
         serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
     );
+    let _ = Settings::default();
 }
 
 /// Headless process-family scan (`--scan`): prints detected families as a table.
@@ -84,4 +111,18 @@ fn scan_families() {
             family.launch_exe.as_deref().unwrap_or("(no exe)")
         );
     }
+}
+
+/// Headless environment detection (`--detect`): prints the smart-mode verdict.
+fn detect_env() {
+    let signals = detect::observe();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&signals).unwrap_or_else(|_| "{}".to_owned())
+    );
+    let detected = aegis_core::env::detect(&signals);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&detected).unwrap_or_else(|_| "{}".to_owned())
+    );
 }

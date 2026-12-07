@@ -1,4 +1,4 @@
-//! The feature registry rendered on the command center.
+//! The feature registry rendered on the dashboard.
 //!
 //! Cards are data, not markup: replacing `Scaffolded` with `Ready` in a future adapter is
 //! enough for the dashboard to change its state, provided the UI keeps honoring the
@@ -33,6 +33,8 @@ pub enum FeatureScope {
     Application,
     /// Clock, timezone, locale.
     Identity,
+    /// The exit path / its classification.
+    Network,
 }
 
 /// One card in the feature deck.
@@ -65,25 +67,48 @@ pub struct FeatureCard {
 pub fn registry() -> Vec<FeatureCard> {
     vec![
         FeatureCard {
-            id: "system-tunnel".to_owned(),
+            id: "split-tunnel".to_owned(),
             index: "01".to_owned(),
-            title: "System Tunnel".to_owned(),
+            title: "Split Tunnel".to_owned(),
             summary:
-                "Route the whole machine through one exit, with a kill switch that fails closed."
+                "Keep chosen countries, domains or ranges off the tunnel; preview the decision."
                     .to_owned(),
-            state: FeatureState::Scaffolded,
+            state: FeatureState::Ready,
             scope: FeatureScope::System,
-            platforms: vec!["Windows".to_owned(), "Linux".to_owned(), "macOS".to_owned()],
-            command: "tunnel_connect".to_owned(),
-            contract: "ShieldFeature::enable(Scope::System)".to_owned(),
+            platforms: vec!["Linux".to_owned(), "Windows".to_owned(), "macOS".to_owned()],
+            command: "policy_decide".to_owned(),
+            contract: "policy::BypassPolicy::decide".to_owned(),
+        },
+        FeatureCard {
+            id: "smart-mode".to_owned(),
+            index: "02".to_owned(),
+            title: "Smart Mode".to_owned(),
+            summary: "Detect a VPN/proxy that is already running and reason about its gaps."
+                .to_owned(),
+            state: FeatureState::Ready,
+            scope: FeatureScope::Network,
+            platforms: vec!["Linux".to_owned()],
+            command: "env_detect".to_owned(),
+            contract: "env::detect".to_owned(),
+        },
+        FeatureCard {
+            id: "exit-quality".to_owned(),
+            index: "03".to_owned(),
+            title: "Exit Quality".to_owned(),
+            summary: "Score the real exit from reputation, registry country and owner.".to_owned(),
+            state: FeatureState::Ready,
+            scope: FeatureScope::Network,
+            platforms: vec!["Linux".to_owned(), "Windows".to_owned(), "macOS".to_owned()],
+            command: "leak_scan".to_owned(),
+            contract: "exitq::classify".to_owned(),
         },
         FeatureCard {
             id: "identity-sync".to_owned(),
-            index: "02".to_owned(),
+            index: "04".to_owned(),
             title: "Clock & Identity".to_owned(),
             summary: "Align timezone, locale, and measured clock drift with the exit region."
                 .to_owned(),
-            state: FeatureState::Scaffolded,
+            state: FeatureState::Preview,
             scope: FeatureScope::Identity,
             platforms: vec!["Windows".to_owned(), "Linux".to_owned(), "macOS".to_owned()],
             command: "identity_apply".to_owned(),
@@ -91,7 +116,7 @@ pub fn registry() -> Vec<FeatureCard> {
         },
         FeatureCard {
             id: "app-tunnel".to_owned(),
-            index: "03".to_owned(),
+            index: "05".to_owned(),
             title: "Application Tunnel".to_owned(),
             summary:
                 "Launch an app and its whole process family through your proxy, then verify it."
@@ -101,6 +126,19 @@ pub fn registry() -> Vec<FeatureCard> {
             platforms: vec!["Windows".to_owned(), "Linux".to_owned(), "macOS".to_owned()],
             command: "app_scope_apply".to_owned(),
             contract: "ShieldFeature::enable(Scope::Application)".to_owned(),
+        },
+        FeatureCard {
+            id: "system-tunnel".to_owned(),
+            index: "06".to_owned(),
+            title: "System Tunnel & Kill Switch".to_owned(),
+            summary:
+                "Route the whole machine through one exit, with a kill switch that fails closed."
+                    .to_owned(),
+            state: FeatureState::Scaffolded,
+            scope: FeatureScope::System,
+            platforms: vec!["Windows".to_owned(), "Linux".to_owned(), "macOS".to_owned()],
+            command: "tunnel_connect".to_owned(),
+            contract: "ShieldFeature::enable(Scope::System)".to_owned(),
         },
     ]
 }
@@ -112,14 +150,17 @@ mod tests {
     #[test]
     fn registry_ids_are_unique_and_complete() {
         let cards = registry();
-        assert_eq!(cards.len(), 3);
-        // The application scope is implemented (preview); the others are planned.
-        let app = cards.iter().find(|card| card.id == "app-tunnel").unwrap();
-        assert_eq!(app.state, FeatureState::Preview);
-        assert!(cards
+        assert!(cards.len() >= 6);
+        // The shipped engine pieces report Ready; the kernel-level kill switch is planned.
+        for id in ["split-tunnel", "smart-mode", "exit-quality"] {
+            let card = cards.iter().find(|card| card.id == id).unwrap();
+            assert_eq!(card.state, FeatureState::Ready, "{id} should be Ready");
+        }
+        let kill = cards
             .iter()
-            .filter(|card| card.id != "app-tunnel")
-            .all(|card| card.state == FeatureState::Scaffolded));
+            .find(|card| card.id == "system-tunnel")
+            .unwrap();
+        assert_eq!(kill.state, FeatureState::Scaffolded);
         let mut ids: Vec<_> = cards.iter().map(|card| card.id.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
