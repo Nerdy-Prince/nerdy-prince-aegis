@@ -1,4 +1,12 @@
 //! Nerdy Prince Aegis — lightweight pure-Rust desktop shell.
+//!
+//! On Windows the release build is a GUI application (no console window). The diagnostic
+//! flags (`--selftest`, `--scan`, `--detect`) print to a console; on Windows run the
+//! debug build (or a console-attached build) to see their output.
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 mod brand;
 mod detect;

@@ -94,6 +94,20 @@ cargo fmt --all -- --check
 - All 8 screens render (screenshots in the conversation artifacts); 127 tests pass; clippy
   clean.
 
+## Platform support (honest matrix)
+
+| OS | Arch | Artifact | Signed | Verified how |
+|----|------|----------|--------|--------------|
+| **Linux** | x86_64 | `.deb` + `.tar.gz` | n/a | built + run + screenshotted on the author's machine |
+| **Windows** | x86_64 | `.exe` in `.zip` | unsigned (SmartScreen warn) | cross-compiled by CI; no GUI console (`windows_subsystem = "windows"`) |
+| **macOS** | arm64 **+** x86_64 | `.app` in `.zip` | ad-hoc signed (right-click → Open) | CI builds both targets and `lipo`s them into one **universal** binary |
+
+- **No arm64 Linux artifact** yet (x86_64 only) — build from source.
+- macOS/Windows builds come from CI and are **not run on real hardware by the author**;
+the macOS builder now proves universality with `lipo`, and Windows cross-compiles cleanly.
+- `scripts/install-desktop-shortcut.sh` installs to `~/.local` and adds a desktop +
+menu launcher on Linux.
+
 ## Known limitations (state honestly, never fake)
 
 - No fail-closed kill switch yet (needs root packet filtering: nftables / WFP / Network

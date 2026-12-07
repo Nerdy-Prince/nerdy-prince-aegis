@@ -46,7 +46,9 @@ jobs:
 
       - name: Package (macOS)
         if: matrix.os == 'macos-latest'
-        run: bash ./app/packaging/build-macos.sh
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          bash ./app/packaging/build-macos.sh
 
       - name: Package (Windows)
         if: matrix.os == 'windows-latest'
@@ -64,7 +66,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES_v0.6.0.md
+          body_path: docs/RELEASE_NOTES_v0.6.1.md
           draft: false
           files: |
             target/appdist/*.deb
@@ -75,7 +77,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES_v0.6.0.md
+          body_path: docs/RELEASE_NOTES_v0.6.1.md
           draft: false
           files: target/appdist/*_macos-universal.zip
 
@@ -84,6 +86,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: "Nerdy Prince Aegis ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES_v0.6.0.md
+          body_path: docs/RELEASE_NOTES_v0.6.1.md
           draft: false
           files: target/appdist/*_windows-x64.zip
