@@ -51,7 +51,20 @@ let settings: Settings = {
   ntpServer: "pool.ntp.org",
   homeCountry: null,
   geoEchoUrl: "https://ipwho.is/",
+  reputationEchoUrl: "http://ip-api.com/json/",
+  rdapEchoUrl: "https://rdap.arin.net/registry/ip/",
   autoGuard: false,
+  guardInterval: "fifteen_minutes",
+  smartMode: false,
+  bypass: {
+    enabled: false,
+    countries: [],
+    domains: [],
+    cidrs: [],
+    forceTunnel: [],
+    alwaysDirectPrivate: true,
+  },
+  keepSystemProxy: false,
 };
 let armed = false;
 let shieldSince: string | null = null;
@@ -220,6 +233,8 @@ function leakReport(): LeakReport {
     ],
     homeCountry: null,
     posture: null,
+    exitQuality: null,
+    detected: null,
   };
 }
 
