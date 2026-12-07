@@ -39,8 +39,20 @@ cargo run -p aegis-app -- --selftest   # headless: real probes -> JSON
 cargo run -p aegis-app -- --detect     # headless: smart-mode detection -> JSON
 cargo run -p aegis-app -- --scan        # headless: process families
 ./app/packaging/build-linux.sh         # .deb + .tar.gz (Linux)
-./app/packaging/build-macos.sh         # .app + .zip (macOS)
+./app/packaging/build-macos.sh         # universal .app + .zip (macOS)
+scripts/install-desktop-shortcut.sh    # Linux: install to ~/.local + desktop launcher
 ```
+
+### Platform support (honest)
+
+| OS | Arch | Download | Notes |
+|----|------|----------|-------|
+| **Linux** | x86_64 | `.deb`, `.tar.gz` | built + run on the author's machine |
+| **Windows** | x86_64 | `.exe` in `.zip` | GUI build (no console); unsigned → SmartScreen |
+| **macOS** | arm64 **+** x86_64 | `.app` in `.zip` | **genuine universal** (lipo-combined); ad-hoc signed → right-click Open |
+
+No arm64-Linux artifact yet (x86_64 only) — build from source. macOS/Windows artifacts
+come from CI and are not run on real hardware by the author.
 
 ---
 

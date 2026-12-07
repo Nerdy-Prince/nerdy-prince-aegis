@@ -33,7 +33,7 @@ Comment=Local-first identity and tunnel command center
 Exec=$BIN_DST
 Icon=$NAME
 Terminal=false
-Categories=Utility;Network;Security;
+Categories=Network;Security;
 StartupNotify=true
 Keywords=aegis;vpn;proxy;leak;privacy;
 EOF
