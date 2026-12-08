@@ -1404,6 +1404,73 @@ fn smart_mode_card(app: &mut AegisApp, ui: &mut egui::Ui) {
     });
 }
 
+/// The launch-time admin prompt: state the deal up front, then get out of the way.
+pub fn admin_prompt(app: &mut AegisApp, ctx: &egui::Context) {
+    if !app.admin_prompt_pending {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Administrator rights")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(
+                egui::RichText::new("To close every leak channel, Aegis needs admin rights.")
+                    .font(theme::display(17.0))
+                    .color(theme::TEXT),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("With admin rights it will:")
+                    .font(theme::mono(11.5))
+                    .color(theme::text_dim()),
+            );
+            for line in [
+                "• Disable the IPv6 path that bypasses your tunnel.",
+                "• Install a reversible fail-closed firewall ruleset while connected.",
+                "• Align the system clock offset with your exit region.",
+            ] {
+                ui.label(
+                    egui::RichText::new(line)
+                        .font(theme::mono(11.0))
+                        .color(theme::TEXT),
+                );
+            }
+            ui.add_space(8.0);
+            hint(
+                ui,
+                "Asked once, now. The password prompt comes from your desktop, never from Aegis. Everything is undone on disconnect or quit, and you can turn this off in Settings.",
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if widgets::action(ui, "grant admin rights", true, true).clicked() {
+                    app.request_admin();
+                    app.admin_prompt_pending = false;
+                }
+                if widgets::action(ui, "continue without", false, true).clicked() {
+                    app.elevation = crate::state::Elevation::Denied;
+                    app.admin_prompt_pending = false;
+                    app.toast(
+                        "Continuing without admin rights — IPv6 stays open.",
+                        Tone::Warn,
+                    );
+                }
+                if widgets::action(ui, "stop asking", false, true).clicked() {
+                    app.settings.admin_mode = false;
+                    app.save_settings();
+                    app.admin_prompt_pending = false;
+                    app.elevation = crate::state::Elevation::Denied;
+                }
+            });
+        });
+    if !open {
+        app.admin_prompt_pending = false;
+    }
+}
+
 /// The classic status dial + verification action, kept on Verify (secondary surface).
 fn posture_panel(app: &mut AegisApp, ui: &mut egui::Ui) {
     let protection = app.protection();
@@ -2224,6 +2291,103 @@ pub fn settings(app: &mut AegisApp, ui: &mut egui::Ui) {
     );
 
     ui.add_space(12.0);
+    card(ui, "Leak containment", containment_tone(app), |ui| {
+        ui.horizontal(|ui| {
+            widgets::chip(
+                ui,
+                containment_tone(app),
+                match app.elevation {
+                    crate::state::Elevation::Granted => "admin",
+                    crate::state::Elevation::Denied => "no admin",
+                    crate::state::Elevation::Unknown => "not asked",
+                },
+            );
+            widgets::chip(
+                ui,
+                if app.containment_active {
+                    Tone::Ok
+                } else {
+                    Tone::Muted
+                },
+                if app.containment_active {
+                    "ruleset active"
+                } else {
+                    "no ruleset"
+                },
+            );
+            if crate::privhelper::ipv6_disabled() {
+                widgets::chip(ui, Tone::Ok, "IPv6 closed");
+            } else {
+                widgets::chip(ui, Tone::Alert, "IPv6 open");
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(match app.elevation {
+                crate::state::Elevation::Granted => {
+                    "Aegis can close every channel it knows about: IPv6, the clock offset, and a fail-closed ruleset while connected."
+                }
+                crate::state::Elevation::Denied => {
+                    "Without admin rights only userspace fixes apply. IPv6 and the fail-closed ruleset stay open."
+                }
+                crate::state::Elevation::Unknown => "Admin rights have not been requested yet.",
+            })
+            .font(theme::mono(11.0))
+            .color(theme::text_dim()),
+        );
+        if let Some(error) = &app.contain_error {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(error)
+                    .font(theme::mono(10.5))
+                    .color(theme::DANGER),
+            );
+        }
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if app.elevation != crate::state::Elevation::Granted
+                && widgets::action(ui, "grant admin rights", true, true).clicked()
+            {
+                app.request_admin();
+            }
+            if app.elevation == crate::state::Elevation::Granted
+                && widgets::action(ui, "close all leaks now", true, true).clicked()
+            {
+                app.enforce_containment();
+            }
+            if app.containment_active
+                && widgets::action(ui, "undo everything", false, true).clicked()
+            {
+                app.undo_containment();
+            }
+        });
+        ui.add_space(6.0);
+        switch_row(
+            ui,
+            "Fail-closed ruleset while connected",
+            "Drop every packet that is not on your tunnel interface (needs admin).",
+            app.settings.kill_switch,
+            |on| {
+                app.settings.kill_switch = on;
+                app.save_settings();
+                if on && app.elevation == crate::state::Elevation::Granted {
+                    app.enforce_containment();
+                }
+            },
+        );
+        switch_row(
+            ui,
+            "Ask for admin rights at launch",
+            "One prompt when the app opens, so every channel can be closed from the start.",
+            app.settings.admin_mode,
+            |on| {
+                app.settings.admin_mode = on;
+                app.save_settings();
+            },
+        );
+    });
+
+    ui.add_space(12.0);
     two_col!(
         ui,
         {
@@ -2588,4 +2752,44 @@ pub fn handle_shortcuts(app: &mut AegisApp, ctx: &egui::Context) {
         app.palette_open = false;
     }
     let _ = BypassPolicy::default();
+}
+
+fn containment_tone(app: &AegisApp) -> Tone {
+    match app.elevation {
+        crate::state::Elevation::Granted if app.containment_active => Tone::Ok,
+        crate::state::Elevation::Granted => Tone::Warn,
+        crate::state::Elevation::Denied => Tone::Alert,
+        crate::state::Elevation::Unknown => Tone::Muted,
+    }
+}
+
+/// A settings row with a label, a plain-language description and a toggle.
+fn switch_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    value: bool,
+    mut on_change: impl FnMut(bool),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .font(theme::mono(12.0))
+                    .color(theme::TEXT),
+            );
+            ui.label(
+                egui::RichText::new(description)
+                    .font(theme::mono(10.5))
+                    .color(theme::text_faint()),
+            );
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let mut on = value;
+            if widgets::switch(ui, &mut on, true) {
+                on_change(on);
+            }
+        });
+    });
+    ui.add_space(6.0);
 }

@@ -11,6 +11,7 @@
 mod brand;
 mod detect;
 mod paint;
+mod privhelper;
 mod probe;
 mod procscan;
 mod screens;
@@ -22,6 +23,15 @@ mod widgets;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // The elevated child re-executes this same binary with `--helper`; it must be handled
+    // before anything GUI-related so no window is ever created as root.
+    if privhelper::is_helper_invocation() {
+        if let Err(error) = privhelper::run_helper() {
+            eprintln!("aegis helper: {error}");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--selftest") {
         selftest();
         return Ok(());
@@ -32,6 +42,10 @@ fn main() -> eframe::Result {
     }
     if std::env::args().any(|arg| arg == "--detect") {
         detect_env();
+        return Ok(());
+    }
+    if std::env::args().any(|arg| arg == "--print-rules") {
+        print_rules();
         return Ok(());
     }
 
@@ -118,6 +132,49 @@ fn scan_families() {
             family.count(),
             family.name,
             family.launch_exe.as_deref().unwrap_or("(no exe)")
+        );
+    }
+}
+
+/// Headless ruleset preview (`--print-rules`): shows exactly what Aegis would install.
+///
+/// Lets the user (and reviewers) read the firewall rules before granting admin rights.
+fn print_rules() {
+    let signals = detect::observe();
+    // Mirror exactly how the app chooses interfaces: the detected tunnel's names.
+    let detected = aegis_core::env::detect(&signals);
+    let ifaces: Vec<String> = match detected.kind {
+        aegis_core::VpnKind::TunVpn => detected
+            .target
+            .as_deref()
+            .map(|t| t.split(',').map(|s| s.trim().to_owned()).collect())
+            .unwrap_or_default(),
+        _ => signals.tun_ifaces.clone(),
+    };
+    for (label, mode) in [
+        (
+            "IPv6-only (no tunnel / proxy mode)",
+            aegis_core::ContainmentMode::Ipv6Only,
+        ),
+        ("fail-closed tunnel", aegis_core::ContainmentMode::Tunnel),
+    ] {
+        let c = aegis_core::Containment {
+            mode,
+            tunnel_ifaces: ifaces.clone(),
+            proxy_host: Some("127.0.0.1".to_owned()),
+            proxy_port: Some(14986),
+        };
+        println!("=== {label} ===");
+        match aegis_core::contain::ruleset(&c) {
+            Ok(rules) => {
+                println!("{rules}");
+                println!("# note: {}", aegis_core::contain::limitation(&c));
+            }
+            Err(error) => println!("# unavailable: {error}"),
+        }
+        println!(
+            "=== teardown ===\nnft -f - <<< \"{}\"\n",
+            aegis_core::contain::teardown_command()
         );
     }
 }

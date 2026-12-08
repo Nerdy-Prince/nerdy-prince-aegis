@@ -1,7 +1,7 @@
 # Aegis — engineering notes (for future me)
 
 Project: `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-Repo: https://github.com/Nerdy-Prince/nerdy-prince-aegis · current version **v0.8.0**
+Repo: https://github.com/Nerdy-Prince/nerdy-prince-aegis · current version **v0.9.0**
 
 ## What this app is
 A pure-Rust (egui/eframe) desktop command center for people under network
@@ -64,7 +64,7 @@ and then verifies it, honestly, with real probes. No web engine, no telemetry.
 - Live-verified: `--detect` → `kind local_proxy, target 127.0.0.1:14986, canAdopt true`.
 - Tests 135 (108 core + 27 app); clippy clean.
 
-## v0.8.0 shipped (connect-first + honest verdict)
+## v0.9.0 shipped (connect-first + honest verdict)
 - **Bug**: after connecting through Lantern the app still said "not secure". Three causes:
   1. `exit_quality` (datacenter reputation) counted as a *security* failure.
   2. `egress` only verified when the proxied IP **differed** from direct — impossible when
@@ -85,6 +85,26 @@ and then verifies it, honestly, with real probes. No web engine, no telemetry.
   `system::align_timezone` (no admin, sets TZ) and `system::ipv6_disable_hint` (copy-only,
   needs admin) — then it re-runs the check automatically.
 - Tests 140 (108 core + 32 app), clippy clean.
+
+## v0.9.0 shipped (admin mode + fail-closed kill switch)
+- **One elevation at launch.** `privhelper::Helper` re-execs the *same binary* with
+  `--helper` under `pkexec`/`sudo -n`, kept alive for the session over line-JSON. The user
+  is asked once (state `Elevation::{Unknown,Denied,Granted}`); declining is normal.
+  The helper is **not a root shell**: it accepts only apply/clear/ipv6/status/quit and
+  `validate_rules` refuses any ruleset that does not declare `table inet aegis_kill`, or
+  that contains `flush ruleset` / input/forward chains / unbalanced braces.
+- **Rules are pure code.** `aegis-core::contain::ruleset()` builds the nft text; unit-tested
+  invariants: IPv6 always dropped; allow precedes the catch-all drop; unsafe iface names
+  rejected; **no bare-port hole** (a loopback proxy is covered by `oifname "lo" accept`, and
+  only a literal IPv4 proxy address gets an explicit scoped rule).
+- **Interface-rename proof.** A client may rename its tun (`tun0` → `arman-vpn`); pass the
+  whole set of live tunnel ifaces (Vec<String>), not one brittle name.
+- **Watchdog** (`state::watchdog`, every 3s): if the fail-closed ruleset is active and no
+  tunnel iface is up, clear it at once — a kill switch must never lock the user out.
+- **Never outlives the link**: `disconnect()` and `Helper::drop` both clear containment.
+- `--print-rules` prints both rulesets + teardown for review before granting anything.
+- Honest limit kept: proxy-on-a-port mode closes IPv6 only (dropping IPv4 would break the
+  proxy's own path); tunnel mode fails closed. Tests 157 (121 core + 36 app).
 
 ## Gotchas learned the hard way
 1. **`AEGIS_DATA_DIR`** env var overrides the settings dir — use it for isolated tests.

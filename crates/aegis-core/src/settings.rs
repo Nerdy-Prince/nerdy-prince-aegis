@@ -152,6 +152,13 @@ pub struct Settings {
     /// Keep the OS proxy in sync with the selected profile while the app runs.
     #[serde(default)]
     pub keep_system_proxy: bool,
+    /// Ask for administrator rights at launch so Aegis can close every leak channel it
+    /// knows about (IPv6 + a fail-closed ruleset). Without it, only userspace fixes run.
+    #[serde(default = "default_true")]
+    pub admin_mode: bool,
+    /// Install a fail-closed nftables ruleset while connected (requires admin).
+    #[serde(default)]
+    pub kill_switch: bool,
 }
 
 impl Default for Settings {
@@ -173,6 +180,8 @@ impl Default for Settings {
             smart_mode: true,
             bypass: BypassPolicy::default(),
             keep_system_proxy: false,
+            admin_mode: true,
+            kill_switch: false,
         }
     }
 }

@@ -150,6 +150,17 @@ pub enum LinkMode {
     Complement,
 }
 
+/// Privilege level the app is operating with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elevation {
+    /// Not asked yet.
+    Unknown,
+    /// Asked and declined / unavailable — userspace-only fixes.
+    Denied,
+    /// Running with admin rights; every leak channel can be closed.
+    Granted,
+}
+
 /// A process-family launched through Aegis with the proxy environment applied.
 #[derive(Clone)]
 pub struct LaunchedApp {
@@ -257,6 +268,18 @@ pub struct AegisApp {
     pub auto_check_after_connect: bool,
     /// Set when a connect action was triggered, so the scan starts when apply finishes.
     pending_verify: bool,
+    /// Current privilege level.
+    pub elevation: Elevation,
+    /// The long-lived privileged helper, once granted.
+    helper: Option<crate::privhelper::Helper>,
+    /// Whether Aegis' containment table is currently installed.
+    pub containment_active: bool,
+    /// A one-shot note to show when the app opens (e.g. the admin prompt).
+    pub admin_prompt_pending: bool,
+    /// Last containment error, if the privileged step failed.
+    pub contain_error: Option<String>,
+    /// When the containment watchdog last ran.
+    last_watch: Option<Instant>,
     /// When the guard last ran (for the repeat interval).
     last_guard: Option<Instant>,
     sender: Sender<Msg>,
@@ -290,6 +313,7 @@ impl AegisApp {
             _ => Screen::Home,
         };
 
+        let admin_prompt_pending = settings.admin_mode;
         let mut app = Self {
             screen,
             edit_host: settings.proxy.host.clone(),
@@ -337,6 +361,16 @@ impl AegisApp {
             link_mode: LinkMode::ProxyPort,
             auto_check_after_connect: true,
             pending_verify: false,
+            elevation: if crate::privhelper::is_root() {
+                Elevation::Granted
+            } else {
+                Elevation::Unknown
+            },
+            helper: None,
+            containment_active: false,
+            admin_prompt_pending,
+            contain_error: None,
+            last_watch: None,
             last_guard: None,
             sender,
             receiver,
@@ -668,8 +702,8 @@ impl AegisApp {
         self.spawn("revert", || Msg::System(system::revert_system_proxy()));
     }
 
-    /// The one action most users want: connect. Applies the OS proxy, then (if enabled)
-    /// automatically runs a leak scan so the user is told, not guessing, whether it held.
+    /// Before connecting: guarantee the leak channels are closed first, so the user is never
+    /// briefly exposed with a "connected" label. Connects, then verifies.
     pub fn connect(&mut self) {
         if !self.settings.allow_network {
             self.blocked("Allow network checks before connecting.", Screen::Settings);
@@ -698,6 +732,8 @@ impl AegisApp {
         }
         self.link = Link::Connecting;
         self.pending_verify = self.auto_check_after_connect;
+        // Close every leak channel we can *before* declaring the connection up.
+        self.enforce_containment();
         let bypass = self.settings.bypass.clone();
         self.audit_event(
             AuditKind::SettingsUpdated,
@@ -721,6 +757,9 @@ impl AegisApp {
     pub fn disconnect(&mut self) {
         self.link = Link::Off;
         self.pending_verify = false;
+        // Leaving containment installed after disconnect would cut the user's network with
+        // no tunnel to carry it — always tear it down with the connection.
+        self.release_containment();
         self.start_revert();
     }
 
@@ -742,6 +781,195 @@ impl AegisApp {
             aegis_core::Verdict::Attention => Link::Leaky,
             _ => Link::Checking,
         };
+    }
+
+    // -------------------------------------------------------------- elevation
+
+    /// The containment watchdog: a fail-closed rule must never outlive the tunnel it trusts.
+    ///
+    /// Runs on a timer. If the fail-closed ruleset is active but no tunnel interface is up
+    /// any more (the VPN dropped), every packet would be dropped into a dead path. Remove
+    /// the ruleset at once and tell the user, rather than silently locking them out.
+    fn watchdog(&mut self) {
+        let now = Instant::now();
+        let due = self
+            .last_watch
+            .map_or(true, |last| now.duration_since(last).as_secs() >= 3);
+        if !due {
+            return;
+        }
+        self.last_watch = Some(now);
+        if !self.containment_active || !self.settings.kill_switch {
+            return;
+        }
+        if crate::detect::observe().tun_ifaces.is_empty() {
+            self.release_containment();
+            self.log("[watchdog] tunnel vanished — containment removed to avoid a lockout.");
+            self.audit_event(
+                AuditKind::VerificationRun,
+                AuditSeverity::Alert,
+                AuditActor::System,
+                "Fail-closed ruleset removed: the tunnel interface disappeared.",
+                None,
+                false,
+            );
+            self.toast(
+                "Your VPN dropped — Aegis removed the firewall rules so you are not cut off.",
+                Tone::Warn,
+            );
+        }
+    }
+
+    /// Ask for admin rights once, at launch. The prompt is a single `pkexec` dialog
+    /// (or a cached `sudo`); declining is a normal, safe outcome.
+    pub fn request_admin(&mut self) {
+        if self.elevation == Elevation::Granted {
+            return;
+        }
+        if crate::privhelper::is_root() {
+            self.elevation = Elevation::Granted;
+            return;
+        }
+        self.log("Requesting administrative rights for full leak containment…");
+        match crate::privhelper::Helper::spawn() {
+            Ok(mut helper) => {
+                // Reflect the real state, not our hopes: read it back from the helper.
+                let ipv6_off = helper
+                    .status()
+                    .ok()
+                    .and_then(|v| v.get("ipv6Disabled").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                let already_active = helper
+                    .status()
+                    .ok()
+                    .and_then(|v| v.get("containment").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                self.helper = Some(helper);
+                self.containment_active = already_active;
+                self.elevation = Elevation::Granted;
+                self.log(if ipv6_off {
+                    "Admin rights granted. IPv6 is already disabled."
+                } else {
+                    "Admin rights granted — Aegis can now close every leak channel."
+                });
+                self.toast("Admin rights granted.", Tone::Ok);
+                self.audit_event(
+                    AuditKind::SettingsUpdated,
+                    AuditSeverity::Notice,
+                    AuditActor::User,
+                    "Administrative helper started.",
+                    None,
+                    false,
+                );
+            }
+            Err(error) => {
+                self.elevation = Elevation::Denied;
+                self.log(format!("Admin rights declined or unavailable: {error}"));
+                self.toast(
+                    "Continuing without admin rights — IPv6 and the kill switch need them.",
+                    Tone::Warn,
+                );
+            }
+        }
+        self.admin_prompt_pending = false;
+    }
+
+    /// Close every channel the current privilege level allows, then verify.
+    ///
+    /// This is called on connect and on demand. It is idempotent and reports honestly:
+    /// each channel is either closed, or named as still open and why.
+    pub fn enforce_containment(&mut self) {
+        if self.elevation != Elevation::Granted {
+            self.contain_error = Some(
+                "No admin rights: IPv6 and the fail-closed ruleset cannot be applied.".to_owned(),
+            );
+            return;
+        }
+        let Some(helper) = self.helper.as_mut() else {
+            self.contain_error = Some("The privileged helper is not running.".to_owned());
+            return;
+        };
+
+        // 1) Disable IPv6 — the channel that bypasses every IPv4 tunnel.
+        let mut notes: Vec<String> = Vec::new();
+        match helper.set_ipv6(false) {
+            Ok(()) => notes.push("IPv6 closed system-wide".to_owned()),
+            Err(error) => self.contain_error = Some(format!("IPv6: {error}")),
+        }
+
+        // 2) Install the fail-closed ruleset when tunnel interfaces are known, else the
+        //    IPv6-only closure (safe with just a loopback proxy).
+        let tunnel_ifaces: Vec<String> = self
+            .detected
+            .as_ref()
+            .map(|d| match d.kind {
+                aegis_core::VpnKind::TunVpn => d
+                    .target
+                    .as_deref()
+                    .map(|t| {
+                        t.split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            })
+            .unwrap_or_default();
+
+        let mode = if self.settings.kill_switch && !tunnel_ifaces.is_empty() {
+            aegis_core::ContainmentMode::Tunnel
+        } else {
+            aegis_core::ContainmentMode::Ipv6Only
+        };
+        let containment = aegis_core::Containment {
+            mode,
+            tunnel_ifaces,
+            proxy_host: Some(self.settings.proxy.host.clone()),
+            proxy_port: Some(self.settings.proxy.port),
+        };
+        match helper.apply(&containment) {
+            Ok(()) => {
+                self.containment_active = true;
+                notes.push(format!("ruleset installed ({mode:?})"));
+                self.audit_event(
+                    AuditKind::SettingsUpdated,
+                    AuditSeverity::Verified,
+                    AuditActor::System,
+                    "Leak containment installed.",
+                    Some(notes.join(" · ")),
+                    false,
+                );
+            }
+            Err(error) => {
+                self.containment_active = false;
+                self.contain_error = Some(format!("ruleset: {error}"));
+            }
+        }
+        if notes.is_empty() {
+            self.toast("Containment could not be applied.", Tone::Alert);
+        } else {
+            self.log(format!("Containment: {}", notes.join(", ")));
+        }
+    }
+
+    /// Remove the containment (used on disconnect and on quit).
+    pub fn release_containment(&mut self) {
+        if let Some(helper) = self.helper.as_mut() {
+            let _ = helper.clear();
+        }
+        self.containment_active = false;
+    }
+
+    /// Re-enable IPv6 and remove the ruleset (explicit "undo everything").
+    pub fn undo_containment(&mut self) {
+        if let Some(helper) = self.helper.as_mut() {
+            let _ = helper.clear();
+            let _ = helper.set_ipv6(true);
+        }
+        self.containment_active = false;
+        self.log("Containment removed and IPv6 re-enabled.");
+        self.toast("Network restrictions removed.", Tone::Info);
     }
 
     /// Scan host processes and group them into application families.
@@ -1318,6 +1546,7 @@ impl AegisApp {
             self.start_detect();
         }
         self.auto_guard();
+        self.watchdog();
         paint::background(ctx);
         self.top_strip(ctx);
         self.nav(ctx);
@@ -1361,6 +1590,7 @@ impl AegisApp {
 
         crate::screens::palette(self, ctx);
         crate::screens::handle_shortcuts(self, ctx);
+        crate::screens::admin_prompt(self, ctx);
         self.toasts(ctx);
 
         if self.animated || self.busy.is_some() {
@@ -1661,6 +1891,28 @@ mod tests {
         });
         app.connect();
         assert_eq!(app.link, Link::Connecting);
+    }
+
+    #[test]
+    fn watchdog_removes_fail_closed_rules_when_no_tunnel_remains() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("watchdog"));
+        app.settings.kill_switch = true;
+        app.containment_active = true;
+        app.last_watch = None; // force the check to run
+                               // On the test host there is normally no tunnel, so the ruleset must be dropped.
+        app.watchdog();
+        if crate::detect::observe().tun_ifaces.is_empty() {
+            assert!(
+                !app.containment_active,
+                "ruleset must not outlive its tunnel"
+            );
+        } else {
+            assert!(
+                app.containment_active,
+                "a live tunnel keeps containment in place"
+            );
+        }
     }
 
     #[test]

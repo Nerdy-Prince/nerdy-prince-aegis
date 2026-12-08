@@ -73,4 +73,13 @@ bypass: BypassPolicy,
 /**
  * Keep the OS proxy in sync with the selected profile while the app runs.
  */
-keepSystemProxy: boolean, };
+keepSystemProxy: boolean, 
+/**
+ * Ask for administrator rights at launch so Aegis can close every leak channel it
+ * knows about (IPv6 + a fail-closed ruleset). Without it, only userspace fixes run.
+ */
+adminMode: boolean, 
+/**
+ * Install a fail-closed nftables ruleset while connected (requires admin).
+ */
+killSwitch: boolean, };

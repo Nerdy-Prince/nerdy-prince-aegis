@@ -7,6 +7,7 @@
 //! Modules:
 //! - [`audit`] — append-only, hash-chained audit journal.
 //! - [`clock`] — DST-aware timezone offset alignment.
+//! - [`contain`] — pure, reviewable nftables rulesets for fail-closed leak containment.
 //! - [`countries`] — selectable home countries for exposure alarms.
 //! - [`env`] — detect an existing VPN/proxy and reason about its gaps ("smart mode").
 //! - [`error`] — domain error values with user-facing remediation.
@@ -24,6 +25,7 @@
 
 pub mod audit;
 pub mod clock;
+pub mod contain;
 pub mod countries;
 pub mod env;
 pub mod error;
@@ -42,6 +44,7 @@ pub use audit::{
     AuditActor, AuditEntry, AuditKind, AuditSeverity, AuditStore, AuditSummary, NewAuditEvent,
 };
 pub use clock::ClockAlignment;
+pub use contain::{Containment, ContainmentMode};
 pub use countries::CountryProfile;
 pub use env::{Detected, EnvSignals, ProbeHit, VpnKind};
 pub use error::{CoreError, IpcErrorBody};
