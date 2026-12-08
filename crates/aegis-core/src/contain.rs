@@ -275,7 +275,9 @@ mod tests {
         c.proxy_host = Some("10.0.0.5".to_owned());
         let set = ruleset(&c).unwrap();
         // no *bare* port rule (a line that starts with the port match)
-        assert!(!set.lines().any(|l| l.trim_start().starts_with("tcp dport 14986")));
+        assert!(!set
+            .lines()
+            .any(|l| l.trim_start().starts_with("tcp dport 14986")));
         // but a non-loopback proxy address is permitted explicitly, scoped to it
         assert!(set.contains("ip daddr 10.0.0.5 tcp dport 14986 accept"));
     }
@@ -284,7 +286,8 @@ mod tests {
     fn loopback_proxy_does_not_add_a_bare_port_hole() {
         let set = ruleset(&ipv6_only()).unwrap();
         assert!(
-            !set.lines().any(|l| l.trim_start().starts_with("tcp dport 14986")),
+            !set.lines()
+                .any(|l| l.trim_start().starts_with("tcp dport 14986")),
             "no bare-port hole"
         );
         assert!(set.contains("oifname \"lo\" accept"));

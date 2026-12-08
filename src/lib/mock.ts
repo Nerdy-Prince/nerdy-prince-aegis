@@ -65,6 +65,8 @@ let settings: Settings = {
     alwaysDirectPrivate: true,
   },
   keepSystemProxy: false,
+  adminMode: true,
+  killSwitch: false,
 };
 let armed = false;
 let shieldSince: string | null = null;
