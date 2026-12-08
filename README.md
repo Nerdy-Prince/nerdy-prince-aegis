@@ -17,10 +17,11 @@ verifiable and every action auditable.
 **Design:** calm slate — a quiet deep background, one indigo accent, and a strict colour
 language where **green means a real probe passed**. See `docs/DESIGN_SYSTEM.md`.
 
-> **Status (v0.6.0):** a **pure‑Rust egui app** (no web engine): ~50–85 MB RSS idle,
+> **Status (v0.7.0):** a **pure‑Rust egui app** (no web engine): ~50–85 MB RSS idle,
 > ~11 MB binary. It runs **real** reachability, IP-leak, DNS, SNTP and **exit-quality**
 > probes, and adds **split tunnelling** ("don't tunnel my own country"), **smart mode**
-> (detect an existing VPN/proxy), and a redesigned, plain-language UI. It still does **not**
+> (detect an existing VPN/proxy by *verifying* its loopback listener — then one-tap
+> adopt it), and a redesigned, plain-language UI. It still does **not**
 > fail-closed police packets (no kill switch yet) — see `docs/TUNNEL_ARCHITECTURE.md`.
 > Nothing is claimed safe by default.
 
