@@ -35,6 +35,8 @@ pub enum Screen {
     Identity,
     /// Leak proof matrix and exit quality.
     Verify,
+    /// How Aegis combines with an existing VPN (proxy mode vs complement mode).
+    Complement,
     /// The audit journal.
     Journal,
     /// Consent, endpoints and preferences.
@@ -43,9 +45,10 @@ pub enum Screen {
 
 impl Screen {
     /// Navigation entries: (screen, label, glyph).
-    pub const ALL: [(Screen, &'static str, &'static str); 8] = [
+    pub const ALL: [(Screen, &'static str, &'static str); 9] = [
         (Screen::Home, "Home", "◆"),
         (Screen::Connection, "Connection", "⇄"),
+        (Screen::Complement, "Combine", "⊕"),
         (Screen::SplitTunnel, "Split tunnel", "⇉"),
         (Screen::Apps, "Apps", "▦"),
         (Screen::Identity, "Identity", "◷"),
@@ -119,6 +122,32 @@ pub enum Msg {
     Detected(Box<Detected>),
     /// Split-tunnel route preview.
     Route(Box<RouteDecision>),
+}
+
+/// What the connection button is currently doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Not connected: traffic follows the OS default.
+    Off,
+    /// Connecting: applying the OS proxy (and then verifying).
+    Connecting,
+    /// Connected and passed the automatic leak check.
+    Secure,
+    /// Connected but the automatic leak check found a real channel still open.
+    Leaky,
+    /// Connected, but the check has not run yet (or could not run).
+    Checking,
+}
+
+/// How Aegis combines with a tunnel that is already running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkMode {
+    /// Drive traffic through Aegis' own proxy endpoint.
+    #[default]
+    ProxyPort,
+    /// Keep the existing VPN and only close what it leaves open.
+    Complement,
 }
 
 /// A process-family launched through Aegis with the proxy environment applied.
@@ -220,6 +249,14 @@ pub struct AegisApp {
     auto_guard_ran: bool,
     /// Whether the one-shot smart-mode scan has run this session.
     boot_detected: bool,
+    /// Connection state driven by the big Connect button.
+    pub link: Link,
+    /// How Aegis combines with an existing tunnel.
+    pub link_mode: LinkMode,
+    /// Run a leak check automatically after connecting.
+    pub auto_check_after_connect: bool,
+    /// Set when a connect action was triggered, so the scan starts when apply finishes.
+    pending_verify: bool,
     /// When the guard last ran (for the repeat interval).
     last_guard: Option<Instant>,
     sender: Sender<Msg>,
@@ -247,6 +284,7 @@ impl AegisApp {
             Some("apps") => Screen::Apps,
             Some("identity") => Screen::Identity,
             Some("verify") => Screen::Verify,
+            Some("combine") | Some("complement") => Screen::Complement,
             Some("journal") => Screen::Journal,
             Some("settings") => Screen::Settings,
             _ => Screen::Home,
@@ -295,6 +333,10 @@ impl AegisApp {
             detected_at: None,
             auto_guard_ran: false,
             boot_detected: false,
+            link: Link::Off,
+            link_mode: LinkMode::ProxyPort,
+            auto_check_after_connect: true,
+            pending_verify: false,
             last_guard: None,
             sender,
             receiver,
@@ -626,6 +668,82 @@ impl AegisApp {
         self.spawn("revert", || Msg::System(system::revert_system_proxy()));
     }
 
+    /// The one action most users want: connect. Applies the OS proxy, then (if enabled)
+    /// automatically runs a leak scan so the user is told, not guessing, whether it held.
+    pub fn connect(&mut self) {
+        if !self.settings.allow_network {
+            self.blocked("Allow network checks before connecting.", Screen::Settings);
+            return;
+        }
+        let profile = self.sync_proxy();
+        if let Err(error) = profile.validated() {
+            self.toast(error.to_string(), Tone::Alert);
+            self.goto(Screen::Connection);
+            return;
+        }
+        // Complement mode only makes sense with a tunnel already present.
+        if self.link_mode == LinkMode::Complement {
+            let has_tunnel = self
+                .detected
+                .as_ref()
+                .is_some_and(|d| d.kind != aegis_core::VpnKind::None);
+            if !has_tunnel {
+                self.toast(
+                    "No existing VPN detected — run detection first or use Proxy mode.",
+                    Tone::Warn,
+                );
+                self.goto(Screen::Complement);
+                return;
+            }
+        }
+        self.link = Link::Connecting;
+        self.pending_verify = self.auto_check_after_connect;
+        let bypass = self.settings.bypass.clone();
+        self.audit_event(
+            AuditKind::SettingsUpdated,
+            AuditSeverity::Notice,
+            AuditActor::User,
+            "Connected: applied the system proxy.",
+            Some(format!("{} · {:?}", profile.uri(), self.link_mode)),
+            false,
+        );
+        self.log(format!(
+            "Connecting through {} ({:?} mode)…",
+            profile.uri(),
+            self.link_mode
+        ));
+        self.spawn("connect", move || {
+            Msg::System(system::apply_system_proxy(&profile, &bypass))
+        });
+    }
+
+    /// Disconnect: revert the OS proxy and drop back to Off.
+    pub fn disconnect(&mut self) {
+        self.link = Link::Off;
+        self.pending_verify = false;
+        self.start_revert();
+    }
+
+    /// Flip the connect button.
+    pub fn toggle_link(&mut self) {
+        match self.link {
+            Link::Off => self.connect(),
+            Link::Secure | Link::Leaky | Link::Checking | Link::Connecting => self.disconnect(),
+        }
+    }
+
+    /// Record the outcome of the automatic post-connect check.
+    fn settle_link_from_report(&mut self) {
+        let Some(report) = self.report.as_ref() else {
+            return;
+        };
+        self.link = match report.verdict {
+            aegis_core::Verdict::Verified => Link::Secure,
+            aegis_core::Verdict::Attention => Link::Leaky,
+            _ => Link::Checking,
+        };
+    }
+
     /// Scan host processes and group them into application families.
     pub fn start_scan_families(&mut self) {
         if !crate::procscan::supported() {
@@ -803,8 +921,17 @@ impl AegisApp {
                                 }
                             }
                             self.report = Some(report);
+                            // The automatic post-connect check settles the big button.
+                            if self.link != Link::Off {
+                                self.settle_link_from_report();
+                            }
                         }
-                        Err(error) => self.toast(format!("Leak scan failed: {error}"), Tone::Alert),
+                        Err(error) => {
+                            self.toast(format!("Leak scan failed: {error}"), Tone::Alert);
+                            if self.link == Link::Checking {
+                                self.link = Link::Checking;
+                            }
+                        }
                     }
                     self.finish_job();
                 }
@@ -813,8 +940,20 @@ impl AegisApp {
                         Ok(message) => {
                             self.log(message.clone());
                             self.toast(message, Tone::Ok);
+                            // If this was a connect, run the promised automatic leak check.
+                            if self.pending_verify {
+                                self.pending_verify = false;
+                                self.link = Link::Checking;
+                                self.start_leak_as(AuditActor::System);
+                            }
                         }
-                        Err(error) => self.toast(format!("Operation failed: {error}"), Tone::Alert),
+                        Err(error) => {
+                            self.toast(format!("Operation failed: {error}"), Tone::Alert);
+                            if self.link == Link::Connecting {
+                                self.link = Link::Off;
+                            }
+                            self.pending_verify = false;
+                        }
                     }
                     self.finish_job();
                 }
@@ -1201,6 +1340,7 @@ impl AegisApp {
                         Screen::Apps => crate::screens::apps(self, ui),
                         Screen::Identity => crate::screens::identity(self, ui),
                         Screen::Verify => crate::screens::verify(self, ui),
+                        Screen::Complement => crate::screens::complement(self, ui),
                         Screen::Journal => crate::screens::journal(self, ui),
                         Screen::Settings => crate::screens::settings(self, ui),
                     });
@@ -1449,6 +1589,88 @@ mod tests {
         app.adopt_detected();
         assert_eq!(app.settings.proxy.host, "127.0.0.1");
         assert_eq!(app.settings.proxy.port, 14986);
+    }
+
+    #[test]
+    fn connect_requires_network_permission_and_lands_in_connecting() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("link-off"));
+        app.settings.allow_network = false;
+        app.connect();
+        assert_eq!(
+            app.link,
+            Link::Off,
+            "no permission must not start connecting"
+        );
+        assert!(!app.toasts.is_empty());
+
+        app.settings.allow_network = true;
+        app.connect();
+        assert_eq!(app.link, Link::Connecting);
+        assert!(
+            app.pending_verify,
+            "a connect must schedule the auto leak check"
+        );
+    }
+
+    #[test]
+    fn a_verified_report_settles_the_button_to_secure() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("settle-ok"));
+        app.link = Link::Checking;
+        let mut report = aegis_core::report::simulated_preview(&app.region(), false);
+        report.verdict = aegis_core::Verdict::Verified;
+        app.report = Some(report);
+        app.settle_link_from_report();
+        assert_eq!(app.link, Link::Secure);
+    }
+
+    #[test]
+    fn an_attention_report_settles_the_button_to_leaky() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("settle-leak"));
+        app.link = Link::Checking;
+        let mut report = aegis_core::report::simulated_preview(&app.region(), false);
+        report.verdict = aegis_core::Verdict::Attention;
+        app.report = Some(report);
+        app.settle_link_from_report();
+        assert_eq!(app.link, Link::Leaky);
+    }
+
+    #[test]
+    fn complement_mode_needs_a_detected_tunnel() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("complement"));
+        app.settings.allow_network = true;
+        app.link_mode = LinkMode::Complement;
+        app.detected = None;
+        app.connect();
+        assert_eq!(
+            app.link,
+            Link::Off,
+            "complement without a tunnel must not connect"
+        );
+        assert_eq!(app.screen, Screen::Complement);
+
+        app.detected = Some(aegis_core::Detected {
+            kind: aegis_core::VpnKind::TunVpn,
+            target: Some("tun0".to_owned()),
+            summary: String::new(),
+            gaps: Vec::new(),
+            can_adopt: false,
+        });
+        app.connect();
+        assert_eq!(app.link, Link::Connecting);
+    }
+
+    #[test]
+    fn toggling_from_a_live_state_disconnects() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("toggle"));
+        app.settings.allow_network = true;
+        app.link = Link::Secure;
+        app.toggle_link();
+        assert_eq!(app.link, Link::Off);
     }
 
     #[test]

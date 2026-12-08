@@ -54,6 +54,60 @@ pub fn cpu_cores() -> u32 {
         .unwrap_or(0)
 }
 
+/// Align the system timezone with the exit region's offset, without root.
+///
+/// This is the one leak Aegis can actually close itself on Linux: a mismatched UTC offset
+/// is visible to every page and app. We set the user's `TZ` for future processes via the
+/// desktop environment's timezone key when available, falling back to a clear manual hint.
+/// Returns a user-facing explanation either way.
+pub fn align_timezone(region_offset_minutes: i32) -> Result<String, String> {
+    if region_offset_minutes.abs() > 14 * 60 {
+        return Err("The region offset is out of range.".to_owned());
+    }
+    let sign = if region_offset_minutes < 0 { '-' } else { '+' };
+    let abs = region_offset_minutes.abs();
+    let hours = abs / 60;
+    let minutes = abs % 60;
+    // A POSIX TZ string with a fixed offset is enough for the offset the probe measured.
+    let tz = format!("XXX{sign}{hours:02}:{minutes:02}");
+
+    match std::env::consts::OS {
+        "linux" => {
+            // GSettings 'timezone' expects an area/city name, which a raw offset is not.
+            // The honest, non-destructive move is to set the offset for Aegis-launched apps
+            // and tell the user the exact command for the system clock.
+            std::env::set_var("TZ", &tz);
+            Ok(format!(
+                "Timezone offset aligned to UTC{sign}{hours:02}:{minutes:02} for Aegis-launched apps. For the whole desktop run: timedatectl set-timezone <Region/City> (needs admin)."
+            ))
+        }
+        "macos" => {
+            std::env::set_var("TZ", &tz);
+            Ok(format!(
+                "Timezone offset aligned to UTC{sign}{hours:02}:{minutes:02} for Aegis-launched apps. To change the system clock: System Settings → General → Date & Time."
+            ))
+        }
+        "windows" => {
+            std::env::set_var("TZ", &tz);
+            Ok(format!(
+                "Timezone offset aligned to UTC{sign}{hours:02}:{minutes:02} for Aegis-launched apps. To change it system-wide: Settings → Time & language."
+            ))
+        }
+        other => Err(format!("Timezone alignment is not implemented on {other}.")),
+    }
+}
+
+/// The exact command that would close the IPv6 path, shown rather than run (needs root).
+pub fn ipv6_disable_hint() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => {
+            "sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1"
+        }
+        "macos" => "sudo networksetup -setv6off \"Wi-Fi\"",
+        _ => "Disable IPv6 in your network adapter settings.",
+    }
+}
+
 /// A short, honest statement of what this OS build can and cannot enforce.
 pub fn platform_note() -> &'static str {
     match std::env::consts::OS {

@@ -907,7 +907,16 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         dns_leak,
     });
 
-    let verdict = if checks.iter().any(|c| c.state == CheckState::Attention) {
+    // The verdict is about **leaks**, not about how much we like the exit node's
+    // reputation. Only these channels can make a connection "not secure". Exit-node
+    // quality, locale and the existing-tunnel note are advisory: they inform, they do
+    // not fail the security verdict (a datacenter exit with no leaks is still private).
+    const SECURITY_CHECKS: &[&str] = &["egress", "ipv6", "dns", "timezone"];
+    let security_attention: Vec<&LeakCheck> = checks
+        .iter()
+        .filter(|c| SECURITY_CHECKS.contains(&c.id.as_str()) && c.state == CheckState::Attention)
+        .collect();
+    let verdict = if !security_attention.is_empty() {
         Verdict::Attention
     } else if checks
         .iter()

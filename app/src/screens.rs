@@ -4,7 +4,7 @@
 //! untouched-essentials live on **Home**; everything technical is one click away and marked
 //! Advanced.
 
-use eframe::egui::{self, Align, Layout, Stroke};
+use eframe::egui::{self, Align, Layout, Rounding, Stroke};
 
 use aegis_core::{BypassPolicy, CheckState};
 
@@ -143,83 +143,242 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
         ui.add_space(14.0);
     }
 
-    let protection = app.protection();
-    two_col!(
-        ui,
-        {
-            card(ui, "Status", protection.tone(), |ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 210.0),
-                    egui::Sense::hover(),
+    // ------------------------------------------------------------------ hero
+    // The one thing a person opens this app to do: connect, and know whether it worked.
+    card(ui, "Connection", link_tone(app.link), |ui| {
+        let link = app.link;
+        let (headline, sub) = match link {
+            crate::state::Link::Off => (
+                "Not connected".to_owned(),
+                "Traffic follows your system default. Press connect to route it through Aegis."
+                    .to_owned(),
+            ),
+            crate::state::Link::Connecting => (
+                "Connecting…".to_owned(),
+                "Applying the system proxy, then checking for leaks automatically.".to_owned(),
+            ),
+            crate::state::Link::Checking => (
+                "Connected — checking…".to_owned(),
+                "Running a real leak scan now. This settles in a few seconds.".to_owned(),
+            ),
+            crate::state::Link::Secure => (
+                "Connected · secure".to_owned(),
+                "You are tunnelled and the automatic leak check found nothing open.".to_owned(),
+            ),
+            crate::state::Link::Leaky => {
+                let leaks = app
+                    .report
+                    .as_ref()
+                    .and_then(|r| r.posture.as_ref())
+                    .map(|p| p.leaks.join(", "))
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| "a channel is still open".to_owned());
+                (
+                    "Connected · still leaking".to_owned(),
+                    format!("The check found: {leaks}. Fix the items below, then re-check."),
+                )
+            }
+        };
+
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(headline)
+                        .font(theme::display(26.0))
+                        .color(link_tone(app.link).color()),
                 );
-                let painter = ui.painter();
-                let center = rect.center();
-                let radius = 84.0;
-                painter.circle_stroke(center, radius, Stroke::new(2.0_f32, theme::line()));
-                let fraction = match protection {
-                    Protection::Unprotected => 0.16,
-                    Protection::Partial => 0.55,
-                    Protection::Protected => 1.0,
-                };
-                paint::arc(
-                    painter,
-                    center,
-                    radius,
-                    -std::f32::consts::FRAC_PI_2,
-                    fraction * std::f32::consts::TAU,
-                    Stroke::new(4.0_f32, protection.color()),
+                ui.label(
+                    egui::RichText::new(sub)
+                        .font(theme::mono(11.5))
+                        .color(theme::text_dim()),
                 );
-                paint::shield_glyph(painter, center, 74.0, theme::BRAND);
-                let time = ui.input(|i| i.time) as f32;
-                if app.busy.is_some() {
-                    paint::arc(
-                        painter,
-                        center,
-                        radius + 7.0,
-                        time * 2.6,
-                        1.5,
-                        Stroke::new(2.4_f32, theme::SAFE),
-                    );
-                    ui.ctx().request_repaint();
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let connected = link != crate::state::Link::Off;
+                let label = if connected { "disconnect" } else { "connect" };
+                let enabled = app.settings.allow_network && link != crate::state::Link::Connecting;
+                // A large, unmistakable primary action.
+                let size = egui::vec2(210.0, 54.0);
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                let hover = ui
+                    .ctx()
+                    .animate_bool(response.id.with("h"), response.hovered() && enabled);
+                let fill = if connected {
+                    egui::Color32::from_rgba_unmultiplied(
+                        0xff,
+                        0x5c,
+                        0x74,
+                        (140.0 + 60.0 * hover) as u8,
+                    )
                 } else {
-                    let pulse = ((time * 1.6).sin() * 0.5 + 0.5) * 0.6 + 0.35;
-                    painter.circle_stroke(
-                        center,
-                        radius + 7.0,
-                        Stroke::new(1.0_f32, protection.color().linear_multiply(pulse)),
+                    egui::Color32::from_rgba_unmultiplied(
+                        0x37,
+                        0xf0,
+                        0xb0,
+                        (150.0 + 70.0 * hover) as u8,
+                    )
+                };
+                let painter = ui.painter();
+                painter.rect_filled(
+                    rect,
+                    Rounding::same(14.0),
+                    if enabled { fill } else { theme::surface(18) },
+                );
+                if enabled {
+                    painter.rect_stroke(
+                        rect,
+                        Rounding::same(14.0),
+                        Stroke::new(1.4_f32, theme::BRAND_HI),
                     );
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(600));
+                    theme::glow(painter, rect, Rounding::same(14.0), fill, 5);
                 }
                 painter.text(
-                    egui::pos2(center.x, center.y + 58.0),
+                    rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    protection.label().to_uppercase(),
-                    theme::font("mono_bold", 14.0),
-                    protection.color(),
+                    label.to_uppercase(),
+                    theme::font("mono_bold", 17.0),
+                    if enabled {
+                        egui::Color32::from_rgb(4, 20, 15)
+                    } else {
+                        theme::text_faint()
+                    },
                 );
+                if response.clicked() {
+                    if enabled {
+                        app.toggle_link();
+                    } else if !app.settings.allow_network {
+                        app.toast("Allow network checks in Settings first.", Tone::Warn);
+                    }
+                }
+                if enabled {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(120));
+                }
+            });
+        });
 
-                ui.add_space(4.0);
+        // Progress / result strip.
+        if app.busy.is_some() || link != crate::state::Link::Off {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if app.busy.is_some() {
+                    widgets::spinner(ui, 16.0, theme::SAFE);
+                }
+                widgets::chip(
+                    ui,
+                    link_tone(app.link),
+                    match link {
+                        crate::state::Link::Off => "idle",
+                        crate::state::Link::Connecting => "applying proxy",
+                        crate::state::Link::Checking => "verifying",
+                        crate::state::Link::Secure => "verified",
+                        crate::state::Link::Leaky => "attention",
+                    },
+                );
                 ui.label(
-                    egui::RichText::new(app.status_line())
+                    egui::RichText::new(app.settings.proxy.uri())
                         .font(theme::mono(11.0))
                         .color(theme::text_dim()),
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action(ui, "check again", false, app.settings.allow_network)
+                        .clicked()
+                    {
+                        app.start_leak();
+                    }
+                });
+            });
+        }
+        if !app.settings.allow_network {
+            hint(
+                ui,
+                "Network checks are off — turn them on in Settings to connect and verify.",
+            );
+        }
 
-                ui.add_space(12.0);
-                if widgets::hold_to_confirm(
-                    ui,
-                    "hold to check",
-                    "runs a real leak scan",
-                    &mut app.hold_engage,
-                    1.2,
-                    app.settings.allow_network,
-                    Tone::Info,
-                ) {
+        // When a real channel is still open, offer the closes Aegis can actually make.
+        if link == crate::state::Link::Leaky {
+            ui.add_space(10.0);
+            let leaks = app
+                .report
+                .as_ref()
+                .and_then(|r| r.posture.as_ref())
+                .map(|p| p.leaks.clone())
+                .unwrap_or_default();
+            let mut did_something = false;
+            ui.horizontal_wrapped(|ui| {
+                if leaks.iter().any(|l| l == "timezone")
+                    && widgets::action(ui, "align timezone", true, true).clicked()
+                {
+                    let offset = app.region().utc_offset_minutes;
+                    match system::align_timezone(offset) {
+                        Ok(msg) => {
+                            app.toast(msg.clone(), Tone::Ok);
+                            app.log(msg);
+                        }
+                        Err(err) => app.toast(err, Tone::Alert),
+                    }
+                    did_something = true;
+                }
+                if leaks.iter().any(|l| l == "IPv6")
+                    && widgets::action(ui, "copy IPv6 fix", false, true).clicked()
+                {
+                    ui.ctx().copy_text(system::ipv6_disable_hint().to_owned());
+                    app.toast("Command copied — it needs admin rights.", Tone::Info);
+                }
+                if widgets::action(ui, "re-check", false, true).clicked() {
                     app.start_leak();
                 }
-                if !app.settings.allow_network {
-                    hint(ui, "Network checks are off — turn them on in Settings.");
+            });
+            if leaks.iter().any(|l| l == "IPv6") {
+                hint(
+                    ui,
+                    "IPv6 cannot be closed without admin rights; Aegis gives you the exact command instead of running it silently.",
+                );
+            }
+            if did_something {
+                // A fix changed the environment: re-measure so the verdict is honest.
+                app.start_leak();
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+    // ------------------------------------------------------------------ mode
+    two_col!(
+        ui,
+        {
+            card(ui, "How Aegis connects", Tone::Info, |ui| {
+                let modes = [
+                    (crate::state::LinkMode::ProxyPort, "Proxy on a port"),
+                    (crate::state::LinkMode::Complement, "Complement my VPN"),
+                ];
+                for (mode, label) in modes {
+                    let selected = app.link_mode == mode;
+                    if ui
+                        .selectable_label(
+                            selected,
+                            egui::RichText::new(label).font(theme::mono(12.0)),
+                        )
+                        .clicked()
+                    {
+                        app.link_mode = mode;
+                    }
+                }
+                ui.add_space(6.0);
+                match app.link_mode {
+                    crate::state::LinkMode::ProxyPort => hint(
+                        ui,
+                        "Route traffic through Aegis' proxy endpoint. One tunnel, fully yours.",
+                    ),
+                    crate::state::LinkMode::Complement => hint(
+                        ui,
+                        "Keep your existing VPN and only close the channels it leaves open. Aegis never fights it for the route.",
+                    ),
+                }
+                ui.add_space(8.0);
+                if widgets::action(ui, "open mode details", false, true).clicked() {
+                    app.goto(Screen::Complement);
                 }
             });
         },
@@ -242,7 +401,6 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
                     .map(|check| check.value.clone())
                     .unwrap_or_else(|| "—".to_owned());
                 widgets::metric(ui, "seen exit ip", &exit, theme::SAFE);
-
                 ui.add_space(10.0);
                 let mut parts: Vec<String> = Vec::new();
                 if app.settings.bypass.enabled {
@@ -250,9 +408,6 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
                         "split tunnel on ({})",
                         app.settings.bypass.summary()
                     ));
-                }
-                if app.settings.smart_mode {
-                    parts.push("smart mode on".to_owned());
                 }
                 if app.settings.auto_guard {
                     parts.push(format!(
@@ -276,9 +431,23 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
     );
 
     ui.add_space(12.0);
+    // Secondary: only shown once there is something to say. The big status ring is
+    // redundant now that the Connection card carries the verdict, so it is folded in.
+    if app.report.is_some() {
+        deficit_cards(app, ui);
+        ui.add_space(12.0);
+    }
     smart_mode_card(app, ui);
-    ui.add_space(12.0);
-    deficit_cards(app, ui);
+}
+
+/// Tone for the connection state.
+fn link_tone(link: crate::state::Link) -> Tone {
+    match link {
+        crate::state::Link::Off => Tone::Muted,
+        crate::state::Link::Connecting | crate::state::Link::Checking => Tone::Info,
+        crate::state::Link::Secure => Tone::Ok,
+        crate::state::Link::Leaky => Tone::Alert,
+    }
 }
 
 /// The recent-issues summary used by both Home and Verify.
@@ -1235,6 +1404,255 @@ fn smart_mode_card(app: &mut AegisApp, ui: &mut egui::Ui) {
     });
 }
 
+/// The classic status dial + verification action, kept on Verify (secondary surface).
+fn posture_panel(app: &mut AegisApp, ui: &mut egui::Ui) {
+    let protection = app.protection();
+    card(ui, "Status", protection.tone(), |ui| {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 190.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter();
+        let center = rect.center();
+        let radius = 76.0;
+        painter.circle_stroke(center, radius, Stroke::new(2.0_f32, theme::line()));
+        let fraction = match protection {
+            Protection::Unprotected => 0.16,
+            Protection::Partial => 0.55,
+            Protection::Protected => 1.0,
+        };
+        paint::arc(
+            painter,
+            center,
+            radius,
+            -std::f32::consts::FRAC_PI_2,
+            fraction * std::f32::consts::TAU,
+            Stroke::new(4.0_f32, protection.color()),
+        );
+        paint::shield_glyph(painter, center, 66.0, theme::BRAND);
+        if app.busy.is_some() {
+            let time = ui.input(|i| i.time) as f32;
+            paint::arc(
+                painter,
+                center,
+                radius + 7.0,
+                time * 2.6,
+                1.5,
+                Stroke::new(2.4_f32, theme::SAFE),
+            );
+            ui.ctx().request_repaint();
+        }
+        painter.text(
+            egui::pos2(center.x, center.y + 52.0),
+            egui::Align2::CENTER_CENTER,
+            protection.label().to_uppercase(),
+            theme::font("mono_bold", 13.0),
+            protection.color(),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(app.status_line())
+                .font(theme::mono(11.0))
+                .color(theme::text_dim()),
+        );
+        ui.add_space(10.0);
+        if widgets::hold_to_confirm(
+            ui,
+            "hold to check",
+            "runs a real leak scan",
+            &mut app.hold_engage,
+            1.2,
+            app.settings.allow_network,
+            Tone::Info,
+        ) {
+            app.start_leak();
+        }
+        if !app.settings.allow_network {
+            hint(ui, "Network checks are off — turn them on in Settings.");
+        }
+    });
+}
+
+/// Combine with an existing VPN: keep what it covers, close only what it leaves open.
+pub fn complement(app: &mut AegisApp, ui: &mut egui::Ui) {
+    header(
+        ui,
+        "Combine with your VPN",
+        "Aegis does not fight a tunnel you already trust — it fills its gaps and leaves the rest alone.",
+    );
+
+    two_col!(
+        ui,
+        {
+            card(ui, "Mode", Tone::Info, |ui| {
+                let modes = [
+                    (
+                        crate::state::LinkMode::ProxyPort,
+                        "Proxy on a port",
+                        "Aegis drives traffic through its own proxy endpoint. Use this when you have no VPN, or want Aegis to own the route.",
+                    ),
+                    (
+                        crate::state::LinkMode::Complement,
+                        "Complement active VPN",
+                        "Keep your VPN. Aegis only closes the channels it leaves open (IPv6, DNS, timezone) and never changes its routing.",
+                    ),
+                ];
+                for (mode, title, desc) in modes {
+                    let selected = app.link_mode == mode;
+                    let resp = ui.add(egui::SelectableLabel::new(
+                        selected,
+                        egui::RichText::new(title).font(theme::display(16.0)),
+                    ));
+                    if resp.clicked() {
+                        app.link_mode = mode;
+                        app.toast(
+                            if mode == crate::state::LinkMode::Complement {
+                                "Complement mode — your VPN stays in charge."
+                            } else {
+                                "Proxy mode — Aegis owns the route."
+                            },
+                            Tone::Info,
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(desc)
+                            .font(theme::mono(10.5))
+                            .color(theme::text_faint()),
+                    );
+                    ui.add_space(8.0);
+                }
+            });
+        },
+        {
+            card(ui, "What your VPN covers", Tone::Info, |ui| {
+                match app.detected.clone() {
+                    Some(detected) => {
+                        widgets::chip(
+                            ui,
+                            if detected.kind == aegis_core::VpnKind::None {
+                                Tone::Muted
+                            } else {
+                                Tone::Ok
+                            },
+                            detected.kind.label(),
+                        );
+                        if let Some(target) = &detected.target {
+                            ui.label(
+                                egui::RichText::new(target)
+                                    .font(theme::mono(11.0))
+                                    .color(theme::text_dim()),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(&detected.summary)
+                                .font(theme::mono(11.0))
+                                .color(theme::TEXT),
+                        );
+                        ui.add_space(6.0);
+                        theme::eyebrow(ui, "gaps Aegis will close");
+                        for gap in &detected.gaps {
+                            ui.label(
+                                egui::RichText::new(format!("• {gap}"))
+                                    .font(theme::mono(10.5))
+                                    .color(theme::text_dim()),
+                            );
+                        }
+                        ui.add_space(8.0);
+                        if widgets::action(ui, "re-detect", false, true).clicked() {
+                            app.start_detect();
+                        }
+                    }
+                    None => {
+                        hint(ui, "No detection has run yet.");
+                        ui.add_space(6.0);
+                        if widgets::action(ui, "detect my VPN", true, true).clicked() {
+                            app.start_detect();
+                        }
+                    }
+                }
+            });
+        }
+    );
+
+    ui.add_space(12.0);
+
+    // What actually leaks right now — measured, not guessed.
+    card(ui, "Channels still open", Tone::Warn, |ui| {
+        match app.report.as_ref().and_then(|r| r.posture.as_ref()) {
+            Some(posture) => {
+                if posture.leaks.is_empty() {
+                    widgets::chip(ui, Tone::Ok, "nothing measured leaking");
+                    ui.add_space(6.0);
+                    hint(ui, "Every channel Aegis can measure is closed.");
+                } else {
+                    for leak in &posture.leaks {
+                        ui.horizontal(|ui| {
+                            widgets::chip(ui, Tone::Alert, leak);
+                            ui.label(
+                                egui::RichText::new(match leak.as_str() {
+                                    "IPv6" => {
+                                        "IPv6 reaches the internet directly, outside the tunnel."
+                                    }
+                                    "DNS" => {
+                                        "The DNS resolver is the same with and without the tunnel."
+                                    }
+                                    "timezone" => {
+                                        "Your clock's UTC offset disagrees with the exit region."
+                                    }
+                                    _ => "This channel still exposes your real path.",
+                                })
+                                .font(theme::mono(10.5))
+                                .color(theme::text_faint()),
+                            );
+                        });
+                    }
+                    ui.add_space(8.0);
+                    hint(
+                    ui,
+                    "Run the check again after you close one — Aegis re-measures and re-settles the verdict.",
+                );
+                }
+                ui.add_space(8.0);
+                if widgets::action(ui, "run a check", false, app.settings.allow_network).clicked() {
+                    app.start_leak();
+                }
+            }
+            None => {
+                hint(
+                    ui,
+                    "No check yet — connect or run a check to measure the channels.",
+                );
+                ui.add_space(6.0);
+                if widgets::action(ui, "run a check", true, app.settings.allow_network).clicked() {
+                    app.start_leak();
+                }
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+
+    card(ui, "Apply", Tone::Info, |ui| {
+        ui.horizontal(|ui| {
+            if widgets::action(ui, "connect in this mode", true, app.settings.allow_network)
+                .clicked()
+            {
+                app.connect();
+            }
+            ui.label(
+                egui::RichText::new(format!("current: {}", app.settings.proxy.uri()))
+                    .font(theme::mono(11.0))
+                    .color(theme::text_dim()),
+            );
+        });
+        hint(
+            ui,
+            "Aegis never changes your VPN's routing. In complement mode it only closes the gaps listed above.",
+        );
+    });
+}
+
 /// Leak proof matrix, exit quality and the detected-tunnel panel.
 pub fn verify(app: &mut AegisApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
@@ -1333,6 +1751,9 @@ pub fn verify(app: &mut AegisApp, ui: &mut egui::Ui) {
     ui.add_space(12.0);
 
     smart_mode_card(app, ui);
+
+    ui.add_space(12.0);
+    posture_panel(app, ui);
 
     ui.add_space(12.0);
 

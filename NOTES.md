@@ -1,7 +1,7 @@
 # Aegis — engineering notes (for future me)
 
 Project: `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-Repo: https://github.com/Nerdy-Prince/nerdy-prince-aegis · current version **v0.7.0**
+Repo: https://github.com/Nerdy-Prince/nerdy-prince-aegis · current version **v0.8.0**
 
 ## What this app is
 A pure-Rust (egui/eframe) desktop command center for people under network
