@@ -173,3 +173,17 @@ and everywhere people are blocked by geography rather than merit.
 
 **Nerdy Prince Aegis** · crafted by **[Nerdy Prince](https://github.com/Nerdy-Prince)** ·
 [GitHub](https://github.com/Nerdy-Prince/nerdy-prince-aegis) · [X @Nerdy_Prince1](https://x.com/Nerdy_Prince1)
+
+---
+
+<!-- np-star -->
+## ⭐ Like this project?
+
+If this project was useful to you, please consider leaving a **⭐ star** on GitHub.
+It costs you nothing, but it helps the project get discovered by others who need it —
+and it's a big motivation for me to keep improving it.
+
+- ⭐ **Star on GitHub:** [https://github.com/Nerdy-Prince/nerdy-prince-aegis](https://github.com/Nerdy-Prince/nerdy-prince-aegis)
+- 🐦 **Follow on X:** [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)
+- 💻 **More of my projects:** [github.com/Nerdy-Prince](https://github.com/Nerdy-Prince)
+
