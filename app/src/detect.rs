@@ -5,64 +5,17 @@
 //! gathers facts and never changes anything.
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::Duration;
 
-use aegis_core::EnvSignals;
+use aegis_core::{EnvSignals, ProbeHit};
 
-/// Known local-proxy client process names (userspace SOCKS/HTTP front-ends).
-const PROXY_NAMES: &[&str] = &[
-    "xray",
-    "v2ray",
-    "sing-box",
-    "singbox",
-    "clash",
-    "clash-meta",
-    "mihomo",
-    "hysteria",
-    "hysteria2",
-    "trojan",
-    "naive",
-    "ss-local",
-    "shadowsocks",
-    "shadowsocks-libev",
-    "tuic",
-    "tuic-client",
-    "arman",
-    "arman-vpn",
-    "v2raya",
-    "nekoray",
-    "nekobox",
-    "tun2socks",
-    "gost",
-];
-
-/// Known VPN client process names.
-const VPN_NAMES: &[&str] = &[
-    "openvpn",
-    "wg-quick",
-    "wireguard-go",
-    "wg",
-    "tailscale",
-    "tailscaled",
-    "zerotier-one",
-    "openconnect",
-    "vpnc",
-    "strongswan",
-    "charon",
-    "nordvpn",
-    "protonvpn",
-    "mullvad",
-    "mullvad-daemon",
-    "warp-svc",
-    "cloudflared",
-    "pppd",
-    "networkmanager",
-];
-
-/// Ports conventionally used by local proxies.
+/// Ports conventionally used by local proxies. The probe step below does not rely on this
+/// list — it verifies whatever is listening — but it helps pick a heuristic winner.
 const PROXY_PORTS: &[u16] = &[
     1080, 1081, 1086, 1087, 10808, 10809, 10810, 10811, 10812, 2080, 2081, 2334, 7890, 7891, 7892,
-    7897, 8118, 8123, 8231, 9000, 9050, 9090, 10808, 20170, 20171,
+    7897, 8118, 8123, 8231, 9000, 9050, 9090, 20170, 20171, 14985, 14986, 5353,
 ];
 
 /// A listening loopback TCP socket.
@@ -86,36 +39,55 @@ pub fn observe() -> EnvSignals {
         if vpn_apps.iter().any(|v| v == &lowered) || proxy_apps.iter().any(|v| v == &lowered) {
             continue;
         }
-        if PROXY_NAMES
-            .iter()
-            .any(|candidate| lowered.contains(candidate))
-        {
+        if aegis_core::env::looks_like_proxy_app(&lowered) {
             proxy_apps.push(lowered);
-        } else if VPN_NAMES
-            .iter()
-            .any(|candidate| lowered == *candidate || lowered.contains(candidate))
-        {
+        } else if aegis_core::env::looks_like_vpn_app(&lowered) {
             vpn_apps.push(lowered);
         }
     }
+    if !proxy_apps.is_empty() {
+        proxy_apps.sort();
+        proxy_apps.dedup();
+    }
+    if !vpn_apps.is_empty() {
+        vpn_apps.sort();
+        vpn_apps.dedup();
+    }
 
-    // A loopback listener that either belongs to a known proxy process or uses a
-    // conventional proxy port.
-    let mut local_proxy: Option<String> = None;
+    // Verify which loopback listeners actually speak a proxy protocol. This is local
+    // loopback-only (a SOCKS5 greeting and a CONNECT to ourselves), so it makes no
+    // external traffic and needs no window; the UI still gates real probes separately.
+    let mut probe_hits: Vec<ProbeHit> = Vec::new();
+    let mut heuristic_proxy: Option<String> = None;
     for socket in &sockets {
-        let owner = owners.get(&socket.inode);
-        let by_port = PROXY_PORTS.contains(&socket.port);
-        let by_name = owner.is_some_and(|name| {
-            let lowered = name.to_ascii_lowercase();
-            PROXY_NAMES
-                .iter()
-                .any(|candidate| lowered.contains(candidate))
-        });
-        if by_port || by_name {
-            local_proxy = Some(format!("{}:{}", socket.addr, socket.port));
-            break;
+        let endpoint = format!("{}:{}", socket.addr, socket.port);
+        let owner = owners.get(&socket.inode).cloned();
+        let hit = probe_endpoint(&endpoint, owner.clone());
+        if let Some(hit) = hit {
+            if !probe_hits.iter().any(|h| h.endpoint == hit.endpoint) {
+                probe_hits.push(hit);
+            }
+            continue;
+        }
+        if heuristic_proxy.is_none() {
+            let by_port = PROXY_PORTS.contains(&socket.port);
+            let by_name = owner
+                .as_deref()
+                .is_some_and(aegis_core::env::looks_like_proxy_app);
+            let owned_by_proxy = owner
+                .as_deref()
+                .is_some_and(aegis_core::env::looks_like_proxy_app);
+            if by_port || by_name || owned_by_proxy {
+                heuristic_proxy = Some(endpoint);
+            }
         }
     }
+    // Prefer the most believable verified proxy over the heuristic one.
+    probe_hits.sort_by_key(|hit| std::cmp::Reverse(hit_score(hit)));
+    let local_proxy = probe_hits
+        .first()
+        .map(|h| h.endpoint.clone())
+        .or(heuristic_proxy);
 
     let tun_ifaces = tun_interfaces();
     let env_proxy = [
@@ -137,8 +109,117 @@ pub fn observe() -> EnvSignals {
         local_proxy,
         tun_ifaces,
         vpn_apps,
+        proxy_apps,
         env_proxy,
         default_route_tunneled: default_route_uses_tunnel(),
+        probe_hits,
+    }
+}
+
+/// Ports not worth probing for a proxy (resolvers, printers, SSH, web servers).
+const PROBE_SKIP_PORTS: &[u16] = &[22, 53, 80, 443, 631, 5353];
+
+/// Try to prove `endpoint` is a proxy, using loopback-local handshakes only.
+///
+/// Returns `Some(ProbeHit)` when the endpoint answered a SOCKS5 greeting or an HTTP
+/// CONNECT on `127.0.0.1`. Never dials the public internet.
+///
+/// An **HTTP-only** answer is only accepted when the port is conventional for a proxy or
+/// the owner looks like a proxy app; several unrelated daemons answer `CONNECT` (e.g. an
+/// editor's language server) and must not be mistaken for a tunnel.
+fn probe_endpoint(endpoint: &str, owner: Option<String>) -> Option<ProbeHit> {
+    let addr: SocketAddr = endpoint.parse().ok()?;
+    if PROBE_SKIP_PORTS.contains(&addr.port()) {
+        return None;
+    }
+    let timeout = Duration::from_millis(300);
+
+    let socks5 = probe_socks5(addr, timeout);
+    let http = if socks5 {
+        false
+    } else {
+        probe_http_connect(addr, timeout)
+    };
+    if !socks5 && !http {
+        return None;
+    }
+    let conventional = PROXY_PORTS.contains(&addr.port());
+    let proxy_owner = owner
+        .as_deref()
+        .is_some_and(aegis_core::env::looks_like_proxy_app);
+    if !socks5 && !conventional && !proxy_owner {
+        // An HTTP CONNECT from something that is not obviously a proxy — ignore it.
+        return None;
+    }
+    Some(ProbeHit {
+        endpoint: endpoint.to_owned(),
+        socks5,
+        http,
+        owner,
+    })
+}
+
+/// Rank a verified hit so the most believable proxy is chosen first.
+///
+/// Higher is better: a SOCKS5 handshake is strong; a conventional port or a
+/// proxy-looking owner each add confidence.
+fn hit_score(hit: &ProbeHit) -> u32 {
+    let mut score = 0;
+    if hit.socks5 {
+        score += 4;
+    }
+    if let Some(port) = hit
+        .endpoint
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+    {
+        if PROXY_PORTS.contains(&port) {
+            score += 3;
+        }
+    }
+    if hit
+        .owner
+        .as_deref()
+        .is_some_and(aegis_core::env::looks_like_proxy_app)
+    {
+        score += 3;
+    }
+    score
+}
+
+/// Send a SOCKS5 greeting and require a valid method-selection reply.
+fn probe_socks5(addr: SocketAddr, timeout: Duration) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    if stream.write_all(&[0x05, 0x01, 0x00]).is_err() {
+        return false;
+    }
+    let mut reply = [0u8; 2];
+    if stream.read_exact(&mut reply).is_err() {
+        return false;
+    }
+    reply[0] == 0x05 && (reply[1] == 0x00 || reply[1] == 0x02)
+}
+
+/// Issue an HTTP `CONNECT 127.0.0.1:1`; a proxy answers with any HTTP status line.
+fn probe_http_connect(addr: SocketAddr, timeout: Duration) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request =
+        "CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Connection: keep-alive\r\n\r\n";
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 16];
+    match stream.read(&mut buf) {
+        Ok(n) if n >= 8 => buf.starts_with(b"HTTP/1."),
+        _ => false,
     }
 }
 
@@ -311,6 +392,16 @@ mod tests {
         // On any Linux box this is well-formed; we only assert it does not explode.
         let _ = signals.local_proxy;
         let _ = signals.tun_ifaces;
+        let _ = signals.proxy_apps;
+        let _ = signals.probe_hits;
+    }
+
+    #[test]
+    fn proxy_probe_rejects_a_dead_port() {
+        // Port 1 on loopback is not a proxy; the probe must return false quickly.
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        assert!(!probe_socks5(addr, Duration::from_millis(150)));
+        assert!(!probe_http_connect(addr, Duration::from_millis(150)));
     }
 
     #[test]

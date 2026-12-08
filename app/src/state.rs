@@ -218,6 +218,8 @@ pub struct AegisApp {
     pub detected_at: Option<Instant>,
     /// Whether the auto-guard has already fired this session.
     auto_guard_ran: bool,
+    /// Whether the one-shot smart-mode scan has run this session.
+    boot_detected: bool,
     /// When the guard last ran (for the repeat interval).
     last_guard: Option<Instant>,
     sender: Sender<Msg>,
@@ -292,6 +294,7 @@ impl AegisApp {
             detected: None,
             detected_at: None,
             auto_guard_ran: false,
+            boot_detected: false,
             last_guard: None,
             sender,
             receiver,
@@ -1167,6 +1170,14 @@ impl AegisApp {
     /// Render everything for one frame.
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.poll_jobs(ctx);
+        // One-shot smart-mode scan on the first frame: find any VPN/proxy already
+        // running so the Home card can offer to adopt it. This is read-only and
+        // local (reads /proc and does loopback handshakes only), so it always runs
+        // — the user should never have to go hunting for a "detect" button.
+        if !self.boot_detected {
+            self.boot_detected = true;
+            self.start_detect();
+        }
         self.auto_guard();
         paint::background(ctx);
         self.top_strip(ctx);
@@ -1412,6 +1423,32 @@ mod tests {
                 "screen {screen:?} produced no shapes"
             );
         }
+    }
+
+    #[test]
+    fn smart_mode_card_renders_when_a_proxy_is_detected() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("smartcard"));
+        // A detected, adoptable proxy: the Home card must draw its adopt button.
+        app.detected = Some(aegis_core::Detected {
+            kind: aegis_core::VpnKind::LocalProxy,
+            target: Some("127.0.0.1:14986".to_owned()),
+            summary: "A SOCKS5 proxy is running on 127.0.0.1:14986.".to_owned(),
+            gaps: vec!["Watch WebRTC and DNS.".to_owned()],
+            can_adopt: true,
+        });
+        for screen in [Screen::Home, Screen::Verify] {
+            app.screen = screen;
+            let output = ctx.run(egui::RawInput::default(), |ctx| app.ui(ctx));
+            assert!(
+                !output.shapes.is_empty(),
+                "screen {screen:?} produced no shapes with a detected proxy"
+            );
+        }
+        // Adopting must set the proxy profile to the detected endpoint.
+        app.adopt_detected();
+        assert_eq!(app.settings.proxy.host, "127.0.0.1");
+        assert_eq!(app.settings.proxy.port, 14986);
     }
 
     #[test]

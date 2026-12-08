@@ -276,6 +276,8 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
     );
 
     ui.add_space(12.0);
+    smart_mode_card(app, ui);
+    ui.add_space(12.0);
     deficit_cards(app, ui);
 }
 
@@ -1151,6 +1153,88 @@ pub fn identity(app: &mut AegisApp, ui: &mut egui::Ui) {
 
 // -------------------------------------------------------------------- verify
 
+/// The plain-language "detected VPN / proxy" panel with a one-tap adopt.
+///
+/// Shown on Home and Verify so the action is never buried in Settings.
+fn smart_mode_card(app: &mut AegisApp, ui: &mut egui::Ui) {
+    card(ui, "Existing VPN or proxy", Tone::Info, |ui| {
+        match app.detected.clone() {
+            Some(detected) => {
+                let tone = match detected.kind {
+                    aegis_core::VpnKind::None => Tone::Muted,
+                    aegis_core::VpnKind::LocalProxy => Tone::Ok,
+                    _ => Tone::Info,
+                };
+                ui.horizontal(|ui| {
+                    widgets::chip(ui, tone, detected.kind.label());
+                    if let Some(target) = &detected.target {
+                        ui.label(
+                            egui::RichText::new(target)
+                                .font(theme::mono(11.5))
+                                .color(theme::text_dim()),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::action(ui, "detect again", false, true).clicked() {
+                            app.start_detect();
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(&detected.summary)
+                        .font(theme::mono(11.5))
+                        .color(theme::TEXT),
+                );
+                for gap in detected.gaps.iter().take(3) {
+                    ui.label(
+                        egui::RichText::new(format!("• {gap}"))
+                            .font(theme::mono(10.5))
+                            .color(theme::text_faint()),
+                    );
+                }
+                if detected.can_adopt {
+                    ui.add_space(10.0);
+                    if widgets::action(ui, "use this as my proxy", true, true).clicked() {
+                        app.adopt_detected();
+                    }
+                    hint(
+                        ui,
+                        "Aegis verifies the exit and closes the leaks a loopback proxy leaves open; it never changes system routing by itself.",
+                    );
+                } else if detected.kind == aegis_core::VpnKind::LocalProxy {
+                    hint(
+                        ui,
+                        "Set the proxy endpoint on the Connection screen to adopt it.",
+                    );
+                    ui.add_space(6.0);
+                    if widgets::action(ui, "open connection", false, true).clicked() {
+                        app.goto(Screen::Connection);
+                    }
+                }
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Not scanned yet")
+                            .font(theme::display(16.0))
+                            .color(theme::TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::action(ui, "look for a VPN or proxy", true, true).clicked() {
+                            app.start_detect();
+                        }
+                    });
+                });
+                hint(
+                    ui,
+                    "If a VPN or proxy is already running on this machine, Aegis finds it and explains what it still exposes.",
+                );
+            }
+        }
+    });
+}
+
 /// Leak proof matrix, exit quality and the detected-tunnel panel.
 pub fn verify(app: &mut AegisApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
@@ -1245,6 +1329,10 @@ pub fn verify(app: &mut AegisApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         hint(ui, "Any probe that still points back at this country raises its own red alarm on every screen — separate from the ordinary checks.");
     });
+
+    ui.add_space(12.0);
+
+    smart_mode_card(app, ui);
 
     ui.add_space(12.0);
 
@@ -1914,6 +2002,7 @@ enum Act {
     Revoke,
     ScanApps,
     Detect,
+    AdoptDetected,
 }
 
 /// Command palette overlay.
@@ -1933,6 +2022,7 @@ pub fn palette(app: &mut AegisApp, ctx: &egui::Context) {
         ("Run a leak scan".into(), Act::Leak),
         ("Test proxy reachability".into(), Act::Reach),
         ("Detect an existing VPN / proxy".into(), Act::Detect),
+        ("Adopt the detected proxy".into(), Act::AdoptDetected),
         ("Apply system proxy".into(), Act::Apply),
         ("Revert system proxy".into(), Act::Revert),
         ("Scan application families".into(), Act::ScanApps),
@@ -2017,6 +2107,7 @@ pub fn palette(app: &mut AegisApp, ctx: &egui::Context) {
                 Act::Leak => app.start_leak(),
                 Act::Reach => app.start_reach(),
                 Act::Detect => app.start_detect(),
+                Act::AdoptDetected => app.adopt_detected(),
                 Act::Apply => app.start_apply(),
                 Act::Revert => app.start_revert(),
                 Act::ScanApps => {

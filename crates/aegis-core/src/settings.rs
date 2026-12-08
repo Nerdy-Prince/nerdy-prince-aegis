@@ -31,6 +31,10 @@ pub const DEFAULT_REPUTATION_ECHO: &str = "http://ip-api.com/json/";
 /// RDAP bootstrap used to read the registered country of an address.
 pub const DEFAULT_RDAP_ECHO: &str = "https://rdap.arin.net/registry/ip/";
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_ip_echo() -> String {
     DEFAULT_IP_ECHO.to_owned()
 }
@@ -140,7 +144,7 @@ pub struct Settings {
     pub guard_interval: GuardInterval,
     /// When true, Aegis watches for an already-running VPN/proxy and reacts to it
     /// ("smart mode"). Purely observational unless the user adopts the endpoint.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub smart_mode: bool,
     /// Split-tunnel bypass policy (don't tunnel your own country, etc.).
     #[serde(default)]
@@ -166,7 +170,7 @@ impl Default for Settings {
             rdap_echo_url: default_rdap_echo(),
             auto_guard: false,
             guard_interval: GuardInterval::FifteenMinutes,
-            smart_mode: false,
+            smart_mode: true,
             bypass: BypassPolicy::default(),
             keep_system_proxy: false,
         }

@@ -45,6 +45,100 @@ impl VpnKind {
     }
 }
 
+/// Lower-cased substrings that identify a *userspace proxy* process, the kind Aegis can
+/// adopt directly. Kept here (not in the shell) so the judgement is unit-testable.
+pub const PROXY_APP_HINTS: &[&str] = &[
+    "xray",
+    "v2ray",
+    "sing-box",
+    "singbox",
+    "clash",
+    "clash-meta",
+    "mihomo",
+    "hysteria",
+    "trojan",
+    "naive",
+    "ss-local",
+    "shadowsocks",
+    "tuic",
+    "arman",
+    "v2raya",
+    "nekoray",
+    "nekobox",
+    "tun2socks",
+    "gost",
+    "lantern",
+    "lanternd",
+    "tor",
+    "privoxy",
+    "mitmproxy",
+    "gost-plugin",
+];
+
+/// Lower-cased substrings that identify a *VPN client* (system-level) process.
+pub const VPN_APP_HINTS: &[&str] = &[
+    "openvpn",
+    "wg-quick",
+    "wireguard-go",
+    "tailscale",
+    "tailscaled",
+    "zerotier-one",
+    "openconnect",
+    "vpnc",
+    "strongswan",
+    "charon",
+    "nordvpn",
+    "protonvpn",
+    "mullvad",
+    "warp-svc",
+    "cloudflared",
+    "pppd",
+];
+
+/// Whether a process name looks like a userspace proxy Aegis could adopt.
+#[must_use]
+pub fn looks_like_proxy_app(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    PROXY_APP_HINTS.iter().any(|hint| lowered.contains(hint))
+}
+
+/// Whether a process name looks like a system-level VPN client.
+#[must_use]
+pub fn looks_like_vpn_app(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    VPN_APP_HINTS.iter().any(|hint| lowered.contains(hint))
+}
+
+/// A loopback endpoint the shell *verified* speaks a proxy protocol, without sending any
+/// traffic off the machine (SOCKS5 greeting / loopback CONNECT only).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProbeHit {
+    /// `host:port`, e.g. `127.0.0.1:14986`.
+    pub endpoint: String,
+    /// The endpoint answered a SOCKS5 greeting.
+    pub socks5: bool,
+    /// The endpoint answered an HTTP CONNECT on loopback.
+    pub http: bool,
+    /// Owning process name, when the shell could read it.
+    pub owner: Option<String>,
+}
+
+impl ProbeHit {
+    /// Best protocol to adopt this endpoint with.
+    #[must_use]
+    pub fn protocol(&self) -> &'static str {
+        if self.socks5 {
+            "socks5"
+        } else if self.http {
+            "http"
+        } else {
+            "unknown"
+        }
+    }
+}
+
 /// Raw facts the shell observed about the host's existing tunnel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -56,10 +150,15 @@ pub struct EnvSignals {
     pub tun_ifaces: Vec<String>,
     /// Known VPN client process names that are running.
     pub vpn_apps: Vec<String>,
+    /// Known userspace proxy process names that are running (adoptable).
+    pub proxy_apps: Vec<String>,
     /// `HTTPS_PROXY`/`ALL_PROXY` environment value, if set.
     pub env_proxy: Option<String>,
     /// A default route currently points into a tunnel interface.
     pub default_route_tunneled: bool,
+    /// Loopback endpoints the shell verified actually speak a proxy protocol.
+    #[serde(default)]
+    pub probe_hits: Vec<ProbeHit>,
 }
 
 /// A detected provider with the advice that follows from it.
@@ -80,8 +179,46 @@ pub struct Detected {
 }
 
 /// Classify the observed environment into one provider (the most actionable wins).
+///
+/// Priority is deliberate: a **verified** loopback proxy beats everything (it is the one
+/// thing Aegis can adopt), then a heuristically-found local proxy, and only then a bare
+/// TUN/VPN app. A TUN interface that is up *around* clearly-running proxy apps is reported
+/// as the proxy, with the TUN called out as a gap to watch — this is the common
+/// "VPN client that also opens a loopback proxy" shape.
 #[must_use]
 pub fn detect(signals: &EnvSignals) -> Detected {
+    // 1) A proxy we proved speaks SOCKS5/HTTP on loopback. Most trustworthy.
+    if let Some(hit) = signals.probe_hits.first() {
+        let mut gaps = Vec::new();
+        if !signals.tun_ifaces.is_empty() {
+            gaps.push(format!(
+                "A TUN interface is also up ({}); make sure it and the proxy do not fight over the default route.",
+                signals.tun_ifaces.join(", ")
+            ));
+        }
+        gaps.push(
+            "Browser WebRTC and DNS can still leak around a loopback proxy — Aegis checks both."
+                .to_owned(),
+        );
+        let owner = hit
+            .owner
+            .as_deref()
+            .map(|name| format!(" (owned by {name})"))
+            .unwrap_or_default();
+        return Detected {
+            kind: VpnKind::LocalProxy,
+            target: Some(hit.endpoint.clone()),
+            summary: format!(
+                "A {} proxy is running on {}{owner} — Aegis can adopt it.",
+                hit.protocol().to_uppercase(),
+                hit.endpoint
+            ),
+            gaps,
+            can_adopt: true,
+        };
+    }
+
+    // 2) A local proxy found by process/port heuristics (unverified protocol).
     if let Some(proxy) = signals.local_proxy.as_deref().filter(|p| !p.is_empty()) {
         let mut gaps = Vec::new();
         if !signals.tun_ifaces.is_empty() {
@@ -100,6 +237,23 @@ pub fn detect(signals: &EnvSignals) -> Detected {
             summary: format!("A local proxy is listening on {proxy}."),
             gaps,
             can_adopt: true,
+        };
+    }
+
+    // 3) Proxy apps are running but we did not confirm a port. Still steer the user to them.
+    if !signals.proxy_apps.is_empty() {
+        return Detected {
+            kind: VpnKind::LocalProxy,
+            target: None,
+            summary: format!(
+                "A proxy app is running ({}), but Aegis could not confirm its local port. Set the endpoint manually, or let it probe again.",
+                signals.proxy_apps.join(", ")
+            ),
+            gaps: vec![
+                "Enter the proxy host/port on the Connection screen, then adopt it here."
+                    .to_owned(),
+            ],
+            can_adopt: false,
         };
     }
 
@@ -192,6 +346,62 @@ mod tests {
         let detected = detect(&EnvSignals::default());
         assert_eq!(detected.kind, VpnKind::None);
         assert!(!detected.can_adopt);
+    }
+
+    #[test]
+    fn verified_proxy_beats_a_tun_and_is_adoptable() {
+        // The Lantern shape: a proxy on loopback AND a TUN interface up.
+        let detected = detect(&EnvSignals {
+            local_proxy: None,
+            tun_ifaces: vec!["tun0".to_owned()],
+            probe_hits: vec![ProbeHit {
+                endpoint: "127.0.0.1:14986".to_owned(),
+                socks5: true,
+                http: true,
+                owner: Some("lantern".to_owned()),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(detected.kind, VpnKind::LocalProxy);
+        assert!(
+            detected.can_adopt,
+            "a verified local proxy must be adoptable"
+        );
+        assert_eq!(detected.target.as_deref(), Some("127.0.0.1:14986"));
+        assert_eq!(
+            adopt_endpoint(&detected),
+            Some(("127.0.0.1".to_owned(), 14986))
+        );
+    }
+
+    #[test]
+    fn proxy_app_without_a_port_is_reported_but_not_adoptable() {
+        let detected = detect(&EnvSignals {
+            proxy_apps: vec!["lantern".to_owned()],
+            tun_ifaces: vec!["tun0".to_owned()],
+            ..Default::default()
+        });
+        assert_eq!(detected.kind, VpnKind::LocalProxy);
+        assert!(!detected.can_adopt);
+        assert!(detected.summary.contains("lantern"));
+    }
+
+    #[test]
+    fn proxy_name_hints_match_common_clients() {
+        for name in [
+            "lantern",
+            "lanternd",
+            "xray",
+            "v2ray",
+            "clash-meta",
+            "arman-vpn",
+        ] {
+            assert!(looks_like_proxy_app(name), "{name} should be a proxy app");
+        }
+        for name in ["openvpn", "wg-quick", "wireguard-go", "tailscaled"] {
+            assert!(looks_like_vpn_app(name), "{name} should be a VPN app");
+            assert!(!looks_like_proxy_app(name), "{name} is not a proxy app");
+        }
     }
 
     #[test]
