@@ -64,6 +64,28 @@ and then verifies it, honestly, with real probes. No web engine, no telemetry.
 - Live-verified: `--detect` → `kind local_proxy, target 127.0.0.1:14986, canAdopt true`.
 - Tests 135 (108 core + 27 app); clippy clean.
 
+## v0.8.0 shipped (connect-first + honest verdict)
+- **Bug**: after connecting through Lantern the app still said "not secure". Three causes:
+  1. `exit_quality` (datacenter reputation) counted as a *security* failure.
+  2. `egress` only verified when the proxied IP **differed** from direct — impossible when
+     a VPN already routes the whole machine, so the verdict could never reach Verified.
+  3. Two real leaks existed (IPv6 path, timezone 150min off).
+- **Fix**: `probe.rs` now grades the verdict on `SECURITY_CHECKS = [egress, ipv6, dns,
+  timezone]` only. Reputation/locale/existing-tunnel are advisory (`Attention` in the
+  matrix but not in the verdict). Never let a *preference* fail a *security* verdict.
+- **Connect model** (`state::Link`): Off → Connecting → Checking → Secure | Leaky.
+  `connect()` applies the OS proxy then, if `pending_verify`, auto-runs the leak scan;
+  the `Msg::Leak` handler calls `settle_link_from_report()` to set the final state.
+  `toggle_link()` flips connect/disconnect. Auto-check is on by default.
+- **LinkMode**: `ProxyPort` (default) vs `Complement`. Complement refuses to connect with
+  no detected tunnel (routes the user to the Combine screen). Aegis never touches the
+  VPN's routing.
+- **Home** is connect-first (big button + state + mode picker); the old status dial and the
+  check matrix moved to `posture_panel` on **Verify**. Leaky state offers real fixes:
+  `system::align_timezone` (no admin, sets TZ) and `system::ipv6_disable_hint` (copy-only,
+  needs admin) — then it re-runs the check automatically.
+- Tests 140 (108 core + 32 app), clippy clean.
+
 ## Gotchas learned the hard way
 1. **`AEGIS_DATA_DIR`** env var overrides the settings dir — use it for isolated tests.
 2. `--selftest` loads the persisted settings, so it exercises your real proxy.
