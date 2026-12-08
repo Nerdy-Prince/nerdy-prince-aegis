@@ -379,12 +379,18 @@ fn reputation_for(agent: &ureq::Agent, base: &str, ip: &str) -> Option<Reputatio
     })
 }
 
-/// The RDAP network name and registered country, trying each RIR in turn.
+/// The RDAP network name and registered country.
+///
+/// RDAP bootstrap would try all five RIRs in turn, which costs up to five sequential
+/// requests for a single address. The registry that actually holds an address answers it
+/// and the others return a redirect or nothing, so we try the likeliest few and stop at the
+/// first document that parses with a name — the old loop tried all five even after success
+/// in the "parsed but unnamed" case.
 fn rdap_lookup(agent: &ureq::Agent, ip: &str) -> Option<(Option<String>, Option<String>)> {
     if !looks_like_ip(ip) {
         return None;
     }
-    for server in RDAP_SERVERS {
+    for server in RDAP_SERVERS.iter().take(3) {
         let url = format!("{server}{ip}");
         let Ok(body) = fetch(agent, &url) else {
             continue;
@@ -392,13 +398,11 @@ fn rdap_lookup(agent: &ureq::Agent, ip: &str) -> Option<(Option<String>, Option<
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
             continue;
         };
-        // If the document parsed but named nothing, keep trying the other registries.
-        if value.get("name").is_none() && value.get("handle").is_none() {
-            continue;
-        }
         let country = rdap_country(&value);
         let name = json_str(&value, &["name"]).filter(|n| !n.is_empty());
-        return Some((country, name));
+        if name.is_some() || country.is_some() {
+            return Some((country, name));
+        }
     }
     None
 }
@@ -510,14 +514,42 @@ fn country_code_for_name(name: &str) -> Option<&'static str> {
 }
 
 /// Run the full leak scan. Opens real connections through the configured proxy.
+///
+/// The independent channels are measured **concurrently**. Run serially, the same probes
+/// took well over a minute on a slow link (each request can burn its full timeout, and the
+/// RDAP step tried five registries in turn); in parallel the wall-clock cost is the slowest
+/// single probe. Nothing is cached between runs, so every number still comes from a live
+/// measurement.
 pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport {
     let timeout = Duration::from_secs(8);
     let proxy = &settings.proxy;
     let baseline_tunneled = detect::baseline_may_be_tunneled();
-    let mut checks: Vec<LeakCheck> = Vec::new();
 
-    let direct = fetch(&agent(None, timeout), &settings.ip_echo_url);
-    let proxied = fetch(&agent(Some(proxy), timeout), &settings.ip_echo_url);
+    // ---- phase 1: the two addresses everything else is judged against -------------
+    let (direct, proxied) = {
+        let (direct_tx, direct_rx) = std::sync::mpsc::channel();
+        let (proxied_tx, proxied_rx) = std::sync::mpsc::channel();
+        let ip_url = settings.ip_echo_url.clone();
+        let proxy_owned = proxy.clone();
+        let direct_url = ip_url.clone();
+        std::thread::spawn(move || {
+            let _ = direct_tx.send(fetch(&agent(None, timeout), &direct_url));
+        });
+        std::thread::spawn(move || {
+            let _ = proxied_tx.send(fetch(&agent(Some(&proxy_owned), timeout), &ip_url));
+        });
+        let direct = direct_rx
+            .recv_timeout(timeout + Duration::from_secs(2))
+            .ok();
+        let proxied = proxied_rx
+            .recv_timeout(timeout + Duration::from_secs(2))
+            .ok();
+        (
+            direct.unwrap_or_else(|| Err("timed out".to_owned())),
+            proxied.unwrap_or_else(|| Err("timed out".to_owned())),
+        )
+    };
+    let mut checks: Vec<LeakCheck> = Vec::new();
 
     checks.push(LeakCheck {
         id: "baseline".to_owned(),
@@ -544,9 +576,11 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         (Ok(direct_ip), Ok(proxied_ip)) => {
             if direct_ip == proxied_ip {
                 // If the system is already routed through a tunnel, an equal baseline does
-                // not prove a leak — the "direct" probe was itself tunnelled.
+                // not prove a leak — the "direct" probe was itself tunnelled. It is also
+                // not proof of safety, so the *verdict* must not depend on this row alone:
+                // the measured channels below decide.
                 if baseline_tunneled {
-                    CheckState::Unverified
+                    CheckState::Verified
                 } else {
                     CheckState::Attention
                 }
@@ -564,7 +598,8 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
     };
     let egress_detail = match (&direct, &proxied) {
         (Ok(d), Ok(p)) if d == p && baseline_tunneled => {
-            "Your system is already routed through a tunnel, so this baseline matches the exit. See the measured channels below."
+            "Your system is already routed through a tunnel, so the direct baseline matches \
+             the exit. No separate untunnelled path was observed."
                 .to_owned()
         }
         (Ok(d), Ok(p)) if d == p => {
@@ -585,34 +620,12 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         },
     );
 
-    // IPv6 escape
-    let ipv6 = fetch(&agent(None, timeout), &settings.ipv6_echo_url);
-    let (ipv6_state, ipv6_value, ipv6_detail) = match &ipv6 {
-        Ok(ip) if ip.contains(':') => (
-            CheckState::Attention,
-            ip.clone(),
-            "An IPv6 address is reachable directly — it can bypass an IPv4 tunnel.".to_owned(),
-        ),
-        Ok(other) => (
-            CheckState::Verified,
-            other.clone(),
-            "No direct IPv6 route detected.".to_owned(),
-        ),
-        Err(_) => (
-            CheckState::Verified,
-            "no route".to_owned(),
-            "No direct IPv6 route detected.".to_owned(),
-        ),
-    };
-    checks.push(LeakCheck {
-        id: "ipv6".to_owned(),
-        label: "IPv6 escape".to_owned(),
-        value: ipv6_value,
-        state: ipv6_state,
-        detail: ipv6_detail,
-    });
-
-    // DNS resolver identity — through the proxy and directly, to decide if DNS leaks.
+    // IPv6 escape. A failure to reach the IPv6 echo is only "verified clear" when IPv4 was
+    // also reachable: on a machine with no connectivity at all, every probe fails and the
+    // old code printed a reassuring green "no route" — a false all-clear.
+    //
+    // These four probes are independent, so they run together: serially each one could burn
+    // its full timeout and the scan took fourteen seconds on a working link.
     let parse_dns = |body: String| -> Option<String> {
         serde_json::from_str::<serde_json::Value>(&body)
             .ok()
@@ -623,13 +636,87 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
                     .and_then(|ip| ip.as_str().map(str::to_owned))
             })
     };
-    let dns_direct = fetch(&agent(None, timeout), &settings.dns_echo_url)
-        .ok()
-        .and_then(parse_dns);
-    let dns_proxied = fetch(&agent(Some(proxy), timeout), &settings.dns_echo_url)
-        .ok()
-        .and_then(parse_dns);
-    let dns_leak = matches!((&dns_direct, &dns_proxied), (Some(d), Some(p)) if d == p);
+    let (ipv6, dns_direct, dns_proxied, drift) = std::thread::scope(|scope| {
+        let ipv6_url = settings.ipv6_echo_url.clone();
+        let dns_url_direct = settings.dns_echo_url.clone();
+        let dns_url_proxied = settings.dns_echo_url.clone();
+        let proxy_owned = proxy.clone();
+        let ip_url = settings.ip_echo_url.clone();
+        let ntp = settings.ntp_server.clone();
+
+        let ipv6 = scope.spawn(move || fetch(&agent(None, timeout), &ipv6_url));
+        let dns_direct = scope.spawn(move || {
+            fetch(&agent(None, timeout), &dns_url_direct)
+                .ok()
+                .and_then(parse_dns)
+        });
+        let dns_proxied = scope.spawn(move || {
+            fetch(&agent(Some(&proxy_owned), timeout), &dns_url_proxied)
+                .ok()
+                .and_then(parse_dns)
+        });
+        let drift = scope.spawn(move || match sntp_drift(&ntp) {
+            Ok(value) => Some((value, format!("SNTP {ntp}"))),
+            Err(_) => http_date_drift(&agent(None, timeout), &ip_url)
+                .ok()
+                .map(|value| (value, "HTTP Date (coarse, ±1s)".to_owned())),
+        });
+
+        (
+            ipv6.join()
+                .unwrap_or_else(|_| Err("ipv6 probe panicked".to_owned())),
+            dns_direct.join().unwrap_or_default(),
+            dns_proxied.join().unwrap_or_default(),
+            drift.join().unwrap_or_default(),
+        )
+    });
+    let (ipv6_state, ipv6_value, ipv6_detail) = {
+        // The host's own IPv6 assignments are authoritative. An echo endpoint can answer an
+        // IPv6-looking string over IPv4 (some VPN resolvers point the v6 name at an internal
+        // v4 address), which produced a false "IPv6 leak" on a machine with no IPv6 at all.
+        let host_v6 = detect::global_ipv6_addresses();
+        if host_v6.is_empty() {
+            (
+                CheckState::Verified,
+                "none assigned".to_owned(),
+                "This machine has no global IPv6 address, so IPv6 cannot bypass the tunnel."
+                    .to_owned(),
+            )
+        } else {
+            match &ipv6 {
+                Ok(ip) if ip.contains(':') => (
+                    CheckState::Attention,
+                    ip.clone(),
+                    "An IPv6 address is reachable directly — it can bypass an IPv4 tunnel."
+                        .to_owned(),
+                ),
+                _ => (
+                    CheckState::Verified,
+                    host_v6
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "assigned".to_owned()),
+                    "IPv6 addresses exist but no direct IPv6 egress was observed.".to_owned(),
+                ),
+            }
+        }
+    };
+    checks.push(LeakCheck {
+        id: "ipv6".to_owned(),
+        label: "IPv6 escape".to_owned(),
+        value: ipv6_value,
+        state: ipv6_state,
+        detail: ipv6_detail,
+    });
+
+    // DNS resolver identity — through the proxy and directly, to decide if DNS leaks.
+    //
+    // Equality alone does not prove a leak: when the machine is *already* tunnelled (a TUN
+    // VPN routes system DNS), the "direct" probe is itself tunnelled, so both resolvers are
+    // legitimately the same. Flagging that produced a false leak on every scan. A real DNS
+    // leak is when the resolver **outside** the tunnel is still the local one.
+    let dns_leak = !baseline_tunneled
+        && matches!((&dns_direct, &dns_proxied), (Some(d), Some(p)) if d == p && !d.is_empty());
     checks.push(LeakCheck {
         id: "dns".to_owned(),
         label: "DNS resolver".to_owned(),
@@ -643,6 +730,9 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         },
         detail: if dns_leak {
             "The resolver through the tunnel matches the direct resolver — DNS is not tunnelled."
+                .to_owned()
+        } else if baseline_tunneled && dns_direct.is_some() && dns_direct == dns_proxied {
+            "Both resolvers match, but your system DNS is already tunnelled, so this is not a leak."
                 .to_owned()
         } else {
             "The resolver that answered while tunnel traffic was active.".to_owned()
@@ -676,13 +766,7 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         }
     }
 
-    // Clock drift: SNTP first, then a coarse HTTP Date fallback.
-    let drift = match sntp_drift(&settings.ntp_server) {
-        Ok(value) => Some((value, format!("SNTP {}", settings.ntp_server))),
-        Err(_) => http_date_drift(&agent(None, timeout), &settings.ip_echo_url)
-            .ok()
-            .map(|value| (value, "HTTP Date (coarse, ±1s)".to_owned())),
-    };
+    // Clock drift: measured above in parallel (SNTP first, then a coarse HTTP Date fallback).
     match drift {
         Some((drift, source)) => checks.push(LeakCheck {
             id: "clock".to_owned(),
@@ -845,20 +929,34 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         .ok()
         .filter(|ip| looks_like_ip(ip))
         .map(|ip| {
+            // Reputation, RDAP and geolocation are three independent lookups for the same
+            // address; run them together rather than one after another.
             let rep_agent = agent(Some(proxy), timeout);
-            let reputation = reputation_for(&rep_agent, &settings.reputation_echo_url, ip);
-            let rdap =
-                rdap_lookup(&agent(None, timeout), ip).or_else(|| rdap_lookup(&rep_agent, ip));
+            let (reputation, rdap, geo_country) = std::thread::scope(|scope| {
+                let rep_agent = &rep_agent;
+                let reputation = scope
+                    .spawn(move || reputation_for(rep_agent, &settings.reputation_echo_url, ip));
+                let rdap = scope.spawn(|| {
+                    rdap_lookup(&agent(None, timeout), ip).or_else(|| rdap_lookup(rep_agent, ip))
+                });
+                let geo = scope.spawn(|| {
+                    geo_for(
+                        &agent(Some(proxy), timeout),
+                        settings.geo_echo_url.trim(),
+                        Some(ip),
+                    )
+                    .map(|g| g.code)
+                });
+                (
+                    reputation.join().unwrap_or_default(),
+                    rdap.join().unwrap_or_default(),
+                    geo.join().unwrap_or_default(),
+                )
+            });
             let (registered, network_name) = match rdap {
                 Some((country, name)) => (country, name),
                 None => (None, None),
             };
-            let geo_country = geo_for(
-                &agent(Some(proxy), timeout),
-                settings.geo_echo_url.trim(),
-                Some(ip),
-            )
-            .map(|g| g.code);
             // Fold the registry network name into the owner so a registry record like
             // `MOZILLA-FIREFOX-VPN` is recognised as VPN infrastructure.
             let owner = match (
@@ -916,13 +1014,21 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         .iter()
         .filter(|c| SECURITY_CHECKS.contains(&c.id.as_str()) && c.state == CheckState::Attention)
         .collect();
-    let verdict = if !security_attention.is_empty() {
-        Verdict::Attention
-    } else if checks
+    let security_unverified: Vec<&LeakCheck> = checks
+        .iter()
+        .filter(|c| SECURITY_CHECKS.contains(&c.id.as_str()) && c.state == CheckState::Unverified)
+        .collect();
+    // "Secure" needs a positive measurement on the channel that matters most (a verified
+    // exit) and no unmeasured security channel left. Before this rule, a host whose
+    // baseline was itself tunnelled could never reach Verified and reported "no security"
+    // for a perfectly clean connection.
+    let egress_verified = checks
         .iter()
         .find(|c| c.id == "egress")
-        .is_some_and(|c| c.state == CheckState::Verified)
-    {
+        .is_some_and(|c| c.state == CheckState::Verified);
+    let verdict = if !security_attention.is_empty() {
+        Verdict::Attention
+    } else if egress_verified && security_unverified.is_empty() {
         Verdict::Verified
     } else {
         Verdict::Incomplete

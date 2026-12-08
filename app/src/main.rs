@@ -143,13 +143,10 @@ fn print_rules() {
     let signals = detect::observe();
     // Mirror exactly how the app chooses interfaces: the detected tunnel's names.
     let detected = aegis_core::env::detect(&signals);
-    let ifaces: Vec<String> = match detected.kind {
-        aegis_core::VpnKind::TunVpn => detected
-            .target
-            .as_deref()
-            .map(|t| t.split(',').map(|s| s.trim().to_owned()).collect())
-            .unwrap_or_default(),
-        _ => signals.tun_ifaces.clone(),
+    let ifaces: Vec<String> = if detected.tunnel_ifaces.is_empty() {
+        signals.tun_ifaces.clone()
+    } else {
+        detected.tunnel_ifaces.clone()
     };
     for (label, mode) in [
         (

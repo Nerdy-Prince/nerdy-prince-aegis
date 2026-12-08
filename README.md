@@ -17,7 +17,7 @@ verifiable and every action auditable.
 **Design:** calm slate — a quiet deep background, one indigo accent, and a strict colour
 language where **green means a real probe passed**. See `docs/DESIGN_SYSTEM.md`.
 
-> **Status (v0.9.0):** a **pure‑Rust egui app** (no web engine): ~50–85 MB RSS idle,
+> **Status (v0.10.0):** a **pure‑Rust egui app** (no web engine): ~50–85 MB RSS idle,
 > ~11 MB binary. It runs **real** reachability, IP-leak, DNS, SNTP and **exit-quality**
 > probes, and adds **split tunnelling** ("don't tunnel my own country"), **smart mode**
 > (detect an existing VPN/proxy by *verifying* its loopback listener — then one-tap
@@ -103,7 +103,7 @@ libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`.
 ## Quality gates
 
 ```bash
-cargo test --workspace                 # domain + widget interaction tests (127)
+cargo test --workspace                 # domain + widget interaction tests (178)
 cargo clippy --workspace --all-targets # must be clean
 cargo fmt --all -- --check
 cargo deny check                       # advisories · licenses · sources · bans

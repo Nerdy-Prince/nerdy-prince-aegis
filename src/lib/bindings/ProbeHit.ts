@@ -20,4 +20,8 @@ http: boolean,
 /**
  * Owning process name, when the shell could read it.
  */
-owner: string | null, };
+owner: string | null, 
+/**
+ * Confidence that this endpoint really is a proxy for outbound traffic (0–100).
+ */
+score: number, };

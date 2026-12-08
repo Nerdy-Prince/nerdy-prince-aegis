@@ -137,6 +137,8 @@ pub enum Link {
     Leaky,
     /// Connected, but the check has not run yet (or could not run).
     Checking,
+    /// Connected, but the check could not produce a verdict (no network, timeout).
+    Unverified,
 }
 
 /// How Aegis combines with a tunnel that is already running.
@@ -538,6 +540,20 @@ impl AegisApp {
         });
     }
 
+    /// Start a job whose result must be delivered even though another job is finishing.
+    ///
+    /// The post-connect leak check is the case that matters: it is queued from inside the
+    /// `Msg::System` handler, while `busy` still describes the connect that just returned.
+    /// Using [`spawn`](Self::spawn) there silently dropped the check and left the button
+    /// stuck on "checking" forever. This clears the previous job and starts the new one.
+    fn chain<F>(&mut self, label: &str, job: F)
+    where
+        F: FnOnce() -> Msg + Send + 'static,
+    {
+        self.finish_job();
+        self.spawn(label, job);
+    }
+
     /// Explain why an action is gated. Registered in the log and shown as a toast.
     pub fn blocked(&mut self, reason: &str, door: Screen) {
         self.toast(reason, Tone::Warn);
@@ -569,10 +585,12 @@ impl AegisApp {
     /// interval. It reacts to the live path and does nothing when there is nothing to fix.
     /// It never changes system routing on its own.
     fn auto_guard(&mut self) {
-        if !self.settings.auto_guard || !self.settings.allow_network || self.busy.is_some() {
-            if !self.auto_guard_ran {
-                self.auto_guard_ran = true;
-            }
+        // Do not consume the "first run" slot while another job owns the pipeline: doing so
+        // used to disable the guard for the whole session ("armed" with nothing armed).
+        if self.busy.is_some() {
+            return;
+        }
+        if !self.settings.auto_guard || !self.settings.allow_network {
             return;
         }
         let now = Instant::now();
@@ -620,17 +638,25 @@ impl AegisApp {
             self.toast("Run a detection scan first.", Tone::Warn);
             return;
         };
-        let Some((host, port)) = aegis_core::env::adopt_endpoint(&detected) else {
+        let Some((host, port, protocol)) = aegis_core::env::adopt_endpoint(&detected) else {
             self.toast("That provider cannot be adopted directly.", Tone::Warn);
             return;
         };
         self.settings.proxy.host = host.clone();
         self.settings.proxy.port = port;
-        self.settings.proxy.kind = ProxyKind::Socks5;
+        // Use the protocol that was actually verified; assuming SOCKS5 broke HTTP-only
+        // proxies (the CONNECT handshake passed, then every real request failed).
+        self.settings.proxy.kind = match protocol {
+            aegis_core::ProxyKindLite::Http => ProxyKind::Http,
+            aegis_core::ProxyKindLite::Socks5 => ProxyKind::Socks5,
+        };
         self.edit_host = host.clone();
         self.edit_port = port.to_string();
         self.save_settings();
-        self.log(format!("Adopted detected proxy {host}:{port}."));
+        self.log(format!(
+            "Adopted detected proxy {host}:{port} ({:?}).",
+            self.settings.proxy.kind
+        ));
         self.audit_event(
             AuditKind::SettingsUpdated,
             AuditSeverity::Notice,
@@ -678,7 +704,7 @@ impl AegisApp {
             Some(format!("proxy {}", settings.proxy.uri())),
             false,
         );
-        self.spawn("leak", move || {
+        self.chain("leak", move || {
             Msg::Leak(Box::new(Ok(probe::leak_scan(&settings, detected))))
         });
     }
@@ -767,7 +793,9 @@ impl AegisApp {
     pub fn toggle_link(&mut self) {
         match self.link {
             Link::Off => self.connect(),
-            Link::Secure | Link::Leaky | Link::Checking | Link::Connecting => self.disconnect(),
+            Link::Secure | Link::Leaky | Link::Checking | Link::Unverified | Link::Connecting => {
+                self.disconnect();
+            }
         }
     }
 
@@ -779,6 +807,7 @@ impl AegisApp {
         self.link = match report.verdict {
             aegis_core::Verdict::Verified => Link::Secure,
             aegis_core::Verdict::Attention => Link::Leaky,
+            aegis_core::Verdict::Incomplete => Link::Unverified,
             _ => Link::Checking,
         };
     }
@@ -802,7 +831,10 @@ impl AegisApp {
         if !self.containment_active || !self.settings.kill_switch {
             return;
         }
-        if crate::detect::observe().tun_ifaces.is_empty() {
+        // The cheap sysfs-only path: no `/proc` walk and no handshakes, because this runs on
+        // the UI thread every few seconds. The full observer used to run here and froze the
+        // window for seconds at a time.
+        if crate::detect::tunnel_interfaces().is_empty() {
             self.release_containment();
             self.log("[watchdog] tunnel vanished — containment removed to avoid a lockout.");
             self.audit_event(
@@ -899,23 +931,21 @@ impl AegisApp {
 
         // 2) Install the fail-closed ruleset when tunnel interfaces are known, else the
         //    IPv6-only closure (safe with just a loopback proxy).
-        let tunnel_ifaces: Vec<String> = self
+        //
+        // The interface list comes from the detector and is present even when a loopback
+        // proxy is the adoptable provider — the earlier version only read it out of a
+        // `TunVpn` verdict, so on a "VPN + proxy" host the list was empty and the
+        // fail-closed ruleset was silently downgraded to IPv6-only.
+        let mut tunnel_ifaces: Vec<String> = self
             .detected
             .as_ref()
-            .map(|d| match d.kind {
-                aegis_core::VpnKind::TunVpn => d
-                    .target
-                    .as_deref()
-                    .map(|t| {
-                        t.split(',')
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            })
+            .map(|detected| detected.tunnel_ifaces.clone())
             .unwrap_or_default();
+        if tunnel_ifaces.is_empty() {
+            // Fall back to a live sysfs read: detection may not have finished yet, but a
+            // tunnel that is up right now is still a tunnel we must not cut off.
+            tunnel_ifaces = crate::detect::tunnel_interfaces();
+        }
 
         let mode = if self.settings.kill_switch && !tunnel_ifaces.is_empty() {
             aegis_core::ContainmentMode::Tunnel
@@ -1156,14 +1186,19 @@ impl AegisApp {
                         }
                         Err(error) => {
                             self.toast(format!("Leak scan failed: {error}"), Tone::Alert);
+                            self.log(format!("[leak] scan failed: {error}"));
+                            // A failed scan must never leave the button spinning forever.
                             if self.link == Link::Checking {
-                                self.link = Link::Checking;
+                                self.link = Link::Unverified;
                             }
                         }
                     }
                     self.finish_job();
                 }
                 Ok(Msg::System(result)) => {
+                    // Close out the finished job **before** possibly starting the next one;
+                    // otherwise the queued leak check is refused because `busy` is still set.
+                    self.finish_job();
                     match result {
                         Ok(message) => {
                             self.log(message.clone());
@@ -1183,7 +1218,6 @@ impl AegisApp {
                             self.pending_verify = false;
                         }
                     }
-                    self.finish_job();
                 }
                 Ok(Msg::Families(families)) => {
                     let count = families.len();
@@ -1253,6 +1287,40 @@ impl AegisApp {
         if self.busy.is_some() {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
+    }
+
+    /// Watch for a job that never reported back.
+    ///
+    /// A worker thread that panics (or a hung DNS lookup) would otherwise leave `busy` set
+    /// for the rest of the session, silently refusing every later action. A hard deadline
+    /// keeps the app usable and says honestly that the run failed.
+    fn expire_stale_job(&mut self) {
+        let Some(since) = self.busy_since else {
+            return;
+        };
+        let limit = match self.busy.as_deref() {
+            Some("leak") => Duration::from_secs(45),
+            Some("detect") => Duration::from_secs(10),
+            Some("procscan") => Duration::from_secs(10),
+            Some(_) => Duration::from_secs(30),
+            None => return,
+        };
+        if since.elapsed() < limit {
+            return;
+        }
+        let label = self.busy.clone().unwrap_or_default();
+        self.log(format!(
+            "[job] {label} exceeded {limit:?} and was released."
+        ));
+        self.toast(
+            format!("{label} did not answer in time — released. Try again."),
+            Tone::Warn,
+        );
+        if self.link == Link::Checking || self.link == Link::Connecting {
+            self.link = Link::Unverified;
+        }
+        self.pending_verify = false;
+        self.finish_job();
     }
 
     fn finish_job(&mut self) {
@@ -1537,6 +1605,7 @@ impl AegisApp {
     /// Render everything for one frame.
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.poll_jobs(ctx);
+        self.expire_stale_job();
         // One-shot smart-mode scan on the first frame: find any VPN/proxy already
         // running so the Home card can offer to adopt it. This is read-only and
         // local (reads /proc and does loopback handshakes only), so it always runs
@@ -1595,6 +1664,10 @@ impl AegisApp {
 
         if self.animated || self.busy.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
+        } else {
+            // Even in "no animation" mode the window must repaint when a job or a probe
+            // finished, otherwise a fresh result can sit invisible until the next input.
+            ctx.request_repaint_after(Duration::from_millis(400));
         }
     }
 
@@ -1802,10 +1875,13 @@ mod tests {
         // A detected, adoptable proxy: the Home card must draw its adopt button.
         app.detected = Some(aegis_core::Detected {
             kind: aegis_core::VpnKind::LocalProxy,
+            mode: aegis_core::EnvironmentMode::ProxyOnly,
             target: Some("127.0.0.1:14986".to_owned()),
             summary: "A SOCKS5 proxy is running on 127.0.0.1:14986.".to_owned(),
             gaps: vec!["Watch WebRTC and DNS.".to_owned()],
             can_adopt: true,
+            tunnel_ifaces: Vec::new(),
+            providers: Vec::new(),
         });
         for screen in [Screen::Home, Screen::Verify] {
             app.screen = screen;
@@ -1884,10 +1960,13 @@ mod tests {
 
         app.detected = Some(aegis_core::Detected {
             kind: aegis_core::VpnKind::TunVpn,
+            mode: aegis_core::EnvironmentMode::VpnOnly,
             target: Some("tun0".to_owned()),
             summary: String::new(),
             gaps: Vec::new(),
             can_adopt: false,
+            tunnel_ifaces: vec!["tun0".to_owned()],
+            providers: Vec::new(),
         });
         app.connect();
         assert_eq!(app.link, Link::Connecting);
@@ -1913,6 +1992,98 @@ mod tests {
                 "a live tunnel keeps containment in place"
             );
         }
+    }
+
+    #[test]
+    fn a_queued_verify_is_not_dropped_by_the_finishing_connect() {
+        // Regression: the post-connect leak check was refused because `busy` still named the
+        // connect job, so the button sat on "checking" for the rest of the session.
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("chain"));
+        app.settings.allow_network = true;
+        app.busy = Some("connect".to_owned());
+        app.busy_since = Some(Instant::now());
+        app.pending_verify = true;
+        app.link = Link::Connecting;
+
+        app.sender
+            .send(Msg::System(Ok("proxy applied".to_owned())))
+            .expect("send");
+        app.poll_jobs(&ctx);
+
+        assert!(
+            app.busy.as_deref() == Some("leak"),
+            "the queued leak scan must own the pipeline, got {:?}",
+            app.busy
+        );
+        assert!(!app.pending_verify);
+        assert_eq!(app.link, Link::Checking);
+    }
+
+    #[test]
+    fn a_worker_that_never_answers_releases_the_pipeline() {
+        // Regression: a panicking or hung worker left `busy` set forever, silently refusing
+        // every later action with "another operation is already running".
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("stale"));
+        app.busy = Some("leak".to_owned());
+        app.busy_since = Some(Instant::now() - Duration::from_secs(120));
+        app.link = Link::Checking;
+        app.pending_verify = true;
+
+        app.expire_stale_job();
+
+        assert!(app.busy.is_none(), "a stale job must be released");
+        assert_eq!(app.link, Link::Unverified);
+        assert!(!app.pending_verify);
+        assert!(!app.toasts.is_empty(), "the user must be told");
+    }
+
+    #[test]
+    fn a_failed_scan_does_not_leave_the_button_spinning() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("leak-err"));
+        app.link = Link::Checking;
+        app.busy = Some("leak".to_owned());
+        app.sender
+            .send(Msg::Leak(Box::new(Err("no route".to_owned()))))
+            .expect("send");
+        app.poll_jobs(&ctx);
+        assert_eq!(app.link, Link::Unverified);
+        assert!(app.busy.is_none());
+    }
+
+    #[test]
+    fn an_incomplete_report_is_unverified_not_a_spinner() {
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("settle-incomplete"));
+        app.link = Link::Checking;
+        let mut report = aegis_core::report::simulated_preview(&app.region(), false);
+        report.verdict = aegis_core::Verdict::Incomplete;
+        app.report = Some(report);
+        app.settle_link_from_report();
+        assert_eq!(app.link, Link::Unverified);
+    }
+
+    #[test]
+    fn a_proxy_verdict_still_exposes_the_live_tunnel() {
+        // Regression: with a "VPN + local proxy" host the interface list was read only from
+        // a `TunVpn` verdict, so the fail-closed ruleset silently became IPv6-only.
+        let ctx = egui::Context::default();
+        let mut app = AegisApp::build(&ctx, temp_dir("contain-ifaces"));
+        app.detected = Some(aegis_core::Detected {
+            kind: aegis_core::VpnKind::LocalProxy,
+            mode: aegis_core::EnvironmentMode::VpnPlusProxy,
+            target: Some("127.0.0.1:10810".to_owned()),
+            summary: String::new(),
+            gaps: Vec::new(),
+            can_adopt: true,
+            tunnel_ifaces: vec!["arman-vpn".to_owned()],
+            providers: Vec::new(),
+        });
+        let detected = app.detected.clone().expect("detected");
+        assert_eq!(detected.tunnel_ifaces, vec!["arman-vpn".to_owned()]);
+        assert!(detected.mode.has_tunnel(), "a live TUN must be visible");
     }
 
     #[test]

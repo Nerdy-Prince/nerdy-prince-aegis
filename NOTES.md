@@ -1,7 +1,7 @@
 # Aegis — engineering notes (for future me)
 
 Project: `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-Repo: https://github.com/Nerdy-Prince/nerdy-prince-aegis · current version **v0.9.0**
+Repo: https://github.com/Nerdy-Prince/nerdy-prince-aegis · current version **v0.10.0**
 
 ## What this app is
 A pure-Rust (egui/eframe) desktop command center for people under network
@@ -152,3 +152,43 @@ cargo test --workspace && cargo clippy --workspace --all-targets && cargo fmt --
 cargo deny check                       # advisories/bans/licenses/sources
 AEGIS_SCREEN=verify cargo run -p aegis-app   # open a specific screen
 ```
+
+## v0.10.0 shipped (detection fixed + a scan that finishes)
+
+The user's report: the app could not tell which VPN was on, the "no-VPN" case looked wrong,
+and the scan ran for minutes and never completed. Root causes, all now fixed and locked by
+tests:
+
+- **Dropped verify (the "never finishes")**: `poll_jobs` handled `Msg::System` by starting the
+  post-connect leak scan *before* calling `finish_job()`, so `spawn()` saw `busy == Some` and
+  refused. `pending_verify` was then cleared and the button sat on "checking" forever. Jobs
+  now chain: `finish_job()` first, then start. Regression test
+  `a_queued_verify_is_not_dropped_by_the_finishing_connect`.
+- **No job deadline**: a panicking/hung worker left `busy` set for the whole session.
+  `expire_stale_job()` now releases it and says so. Test
+  `a_worker_that_never_answers_releases_the_pipeline`.
+- **UI freeze**: `watchdog()` called the full `observe()` (TCP handshakes) on the UI thread
+  every 3s. It now uses `detect::tunnel_interfaces()` (sysfs only).
+- **Slow scan**: channels ran serially. Direct+proxied IP, then IPv6/DNS×2/SNTP, then
+  reputation/RDAP/geo now run concurrently with `std::thread::scope`. Real-host time went from
+  >60s to ~6s; RDAP tries 3 registries and stops at the first usable document.
+- **Tunnel identified by type, not name**: `arman-vpn` is ARPHRD_NONE (65534) with no `tun`
+  prefix. `aegis_core::env::is_tunnel_interface(name, type, is_up)` is now the single
+  authority; `default_route_uses_tunnel` uses it too. Note `/sys/class/net/*/flags` is **hex**
+  (`0x1091`) — parsing it as decimal made every interface look down and hid the TUN.
+- **Mode + providers**: `Detected` gained `mode: EnvironmentMode` and `providers: Vec<Provider>`
+  so the UI can state "no VPN / VPN active / VPN + proxy" and list everything found, instead of
+  one blended verdict. `tunnel_ifaces` is always carried through, even when a proxy wins —
+  which previously emptied the containment interface list and silently downgraded the
+  fail-closed ruleset to IPv6-only.
+- **Honest verdict**: a fully-tunnelled host (baseline tunnelled) can now reach Verified when
+  the exit is verified and no security channel is unmeasured; a scan that could not measure a
+  channel is Unverified, never a fake green. `Link::Unverified` was added for the button.
+- **False leaks removed**: DNS equality is not a leak when system DNS is already tunnelled;
+  IPv6 exposure is judged from `/proc/net/if_inet6` (global addresses present?) rather than
+  from an echo body that can return an IPv6-looking string over IPv4.
+- **Detection hardening**: one `/proc` pass (was two + every fd twice), `/proc/net/tcp6`
+  parsed, ephemeral-port listeners rejected (a VPN client's internal RPC on 34775 was being
+  adopted as a proxy), SOCKS5-vs-HTTP protocol verified before adoption, bounded 1.5s budget.
+
+Test count: **178** (129 core + 49 app).

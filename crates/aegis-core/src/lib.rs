@@ -46,7 +46,7 @@ pub use audit::{
 pub use clock::ClockAlignment;
 pub use contain::{Containment, ContainmentMode};
 pub use countries::CountryProfile;
-pub use env::{Detected, EnvSignals, ProbeHit, VpnKind};
+pub use env::{Detected, EnvSignals, EnvironmentMode, ProbeHit, Provider, ProxyKindLite, VpnKind};
 pub use error::{CoreError, IpcErrorBody};
 pub use exitq::{ExitKind, ExitQuality, ExitSignals};
 pub use features::{FeatureCard, FeatureScope, FeatureState};

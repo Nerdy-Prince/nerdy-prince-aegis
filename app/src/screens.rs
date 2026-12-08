@@ -178,6 +178,11 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
                     format!("The check found: {leaks}. Fix the items below, then re-check."),
                 )
             }
+            crate::state::Link::Unverified => (
+                "Connected · not verified".to_owned(),
+                "The check could not complete, so Aegis will not call this secure. Run it again."
+                    .to_owned(),
+            ),
         };
 
         ui.horizontal(|ui| {
@@ -273,6 +278,7 @@ pub fn home(app: &mut AegisApp, ui: &mut egui::Ui) {
                         crate::state::Link::Checking => "verifying",
                         crate::state::Link::Secure => "verified",
                         crate::state::Link::Leaky => "attention",
+                        crate::state::Link::Unverified => "unverified",
                     },
                 );
                 ui.label(
@@ -447,6 +453,7 @@ fn link_tone(link: crate::state::Link) -> Tone {
         crate::state::Link::Connecting | crate::state::Link::Checking => Tone::Info,
         crate::state::Link::Secure => Tone::Ok,
         crate::state::Link::Leaky => Tone::Alert,
+        crate::state::Link::Unverified => Tone::Warn,
     }
 }
 
@@ -1329,20 +1336,15 @@ fn smart_mode_card(app: &mut AegisApp, ui: &mut egui::Ui) {
     card(ui, "Existing VPN or proxy", Tone::Info, |ui| {
         match app.detected.clone() {
             Some(detected) => {
-                let tone = match detected.kind {
-                    aegis_core::VpnKind::None => Tone::Muted,
-                    aegis_core::VpnKind::LocalProxy => Tone::Ok,
-                    _ => Tone::Info,
+                let tone = match detected.mode {
+                    aegis_core::EnvironmentMode::Direct => Tone::Muted,
+                    aegis_core::EnvironmentMode::Ambiguous => Tone::Warn,
+                    _ => Tone::Ok,
                 };
+                // Say plainly which world we are in: "no VPN", "VPN active", "VPN + proxy".
                 ui.horizontal(|ui| {
-                    widgets::chip(ui, tone, detected.kind.label());
-                    if let Some(target) = &detected.target {
-                        ui.label(
-                            egui::RichText::new(target)
-                                .font(theme::mono(11.5))
-                                .color(theme::text_dim()),
-                        );
-                    }
+                    widgets::chip(ui, tone, detected.mode.label());
+                    widgets::chip(ui, Tone::Info, detected.kind.label());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::action(ui, "detect again", false, true).clicked() {
                             app.start_detect();
@@ -1355,6 +1357,36 @@ fn smart_mode_card(app: &mut AegisApp, ui: &mut egui::Ui) {
                         .font(theme::mono(11.5))
                         .color(theme::TEXT),
                 );
+                // Every provider found, not just the winner: this is what answers
+                // "which VPN is on right now?".
+                if !detected.providers.is_empty() {
+                    ui.add_space(8.0);
+                    theme::eyebrow(ui, "found on this machine");
+                    for provider in detected.providers.iter().take(6) {
+                        ui.horizontal(|ui| {
+                            widgets::chip(
+                                ui,
+                                match provider.kind {
+                                    aegis_core::VpnKind::TunVpn => Tone::Ok,
+                                    aegis_core::VpnKind::LocalProxy => Tone::Info,
+                                    aegis_core::VpnKind::VpnApp => Tone::Warn,
+                                    _ => Tone::Muted,
+                                },
+                                provider.kind.label(),
+                            );
+                            ui.label(
+                                egui::RichText::new(&provider.name)
+                                    .font(theme::mono(11.5))
+                                    .color(theme::TEXT),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(&provider.evidence)
+                                .font(theme::mono(10.0))
+                                .color(theme::text_faint()),
+                        );
+                    }
+                }
                 for gap in detected.gaps.iter().take(3) {
                     ui.label(
                         egui::RichText::new(format!("• {gap}"))
