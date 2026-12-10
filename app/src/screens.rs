@@ -1696,9 +1696,6 @@ pub fn complement(app: &mut AegisApp, ui: &mut egui::Ui) {
                                     "DNS" => {
                                         "The DNS resolver is the same with and without the tunnel."
                                     }
-                                    "timezone" => {
-                                        "Your clock's UTC offset disagrees with the exit region."
-                                    }
                                     _ => "This channel still exposes your real path.",
                                 })
                                 .font(theme::mono(10.5))
@@ -1711,6 +1708,42 @@ pub fn complement(app: &mut AegisApp, ui: &mut egui::Ui) {
                     ui,
                     "Run the check again after you close one — Aegis re-measures and re-settles the verdict.",
                 );
+                }
+                // Identity fingerprints: exposed without leaking any packet. Shown
+                // separately so a working tunnel is never called "leaking" over them, but
+                // the user still knows they are visible and can close each one.
+                if !posture.identity.is_empty() {
+                    ui.add_space(10.0);
+                    theme::eyebrow(ui, "identity fingerprints (no traffic leaks)");
+                    for item in &posture.identity {
+                        ui.horizontal(|ui| {
+                            widgets::chip(ui, Tone::Warn, item);
+                            ui.label(
+                                egui::RichText::new(match item.as_str() {
+                                    "timezone" => {
+                                        "Your clock's UTC offset still reads as your real location."
+                                    }
+                                    "locale" => "Your system language still reads as your locale.",
+                                    _ => "This still identifies where you are, without leaking traffic.",
+                                })
+                                .font(theme::mono(10.5))
+                                .color(theme::text_faint()),
+                            );
+                        });
+                    }
+                    if posture.identity.iter().any(|i| i == "timezone") {
+                        ui.add_space(6.0);
+                        if widgets::action(ui, "align clock to exit", true, true).clicked() {
+                            let offset = app.region().utc_offset_minutes;
+                            match system::align_timezone(offset) {
+                                Ok(msg) => {
+                                    app.toast(msg.clone(), Tone::Ok);
+                                    app.log(msg);
+                                }
+                                Err(err) => app.toast(err, Tone::Alert),
+                            }
+                        }
+                    }
                 }
                 ui.add_space(8.0);
                 if widgets::action(ui, "run a check", false, app.settings.allow_network).clicked() {
@@ -2416,6 +2449,34 @@ pub fn settings(app: &mut AegisApp, ui: &mut egui::Ui) {
                 app.settings.admin_mode = on;
                 app.save_settings();
             },
+        );
+        // The fail-closed ruleset must let the tunnel's own encrypted transport reach its
+        // server. Without the server address Aegis refuses the fail-closed IPv4 mode (a
+        // drop there would cut the tunnel down) and closes IPv6 only.
+        ui.add_space(8.0);
+        theme::eyebrow(ui, "your VPN's server address(es)");
+        let mut endpoints = app.edit_tunnel_endpoints.clone();
+        ui.add(
+            egui::TextEdit::singleline(&mut endpoints)
+                .font(theme::mono(12.0))
+                .hint_text("203.0.113.9/32, 2001:db8::1/128")
+                .desired_width((ui.available_width() - 8.0).max(120.0)),
+        );
+        if endpoints != app.edit_tunnel_endpoints {
+            app.edit_tunnel_endpoints = endpoints.clone();
+            app.settings.tunnel_endpoints = endpoints
+                .split(',')
+                .map(str::trim)
+                .filter(|part| aegis_core::contain::endpoint_is_safe(part))
+                .map(str::to_owned)
+                .collect();
+            app.save_settings();
+        }
+        hint(
+            ui,
+            "Comma-separated. Needed for the fail-closed IPv4 ruleset to keep your VPN's own \
+             transport alive. Leave empty and Aegis closes IPv6 only, rather than risk cutting \
+             the tunnel.",
         );
     });
 

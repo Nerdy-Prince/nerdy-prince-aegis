@@ -739,7 +739,10 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
         },
     });
 
-    // Timezone alignment
+    // Timezone alignment. This is a *fingerprint*, not a traffic leak: it decides whether
+    // the clock still looks like the country you physically are in. It is measured here
+    // and reported as a check row, but it never fails the security verdict (see
+    // SECURITY_CHECKS below) — exiting a different country makes it differ by design.
     let mut timezone_mismatch = false;
     if let Some(region) = regions::find(&settings.target_region) {
         let local_offset = chrono::Local::now().offset().local_minus_utc() / 60;
@@ -747,21 +750,30 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
             timezone_mismatch = !alignment.aligned;
             checks.push(LeakCheck {
                 id: "timezone".to_owned(),
-                label: "Timezone vs region".to_owned(),
+                label: "Timezone fingerprint".to_owned(),
                 value: format!("{} min delta", alignment.offset_delta_minutes),
                 state: if alignment.aligned {
                     CheckState::Verified
                 } else {
                     CheckState::Attention
                 },
-                detail: format!(
-                    "System UTC{:02}:{:02} vs {} UTC{:02}:{:02}.",
-                    local_offset / 60,
-                    (local_offset % 60).abs(),
-                    region.timezone,
-                    alignment.target_offset_minutes / 60,
-                    (alignment.target_offset_minutes % 60).abs(),
-                ),
+                detail: if alignment.aligned {
+                    format!(
+                        "Your clock matches {} — it does not identify your real location.",
+                        region.timezone
+                    )
+                } else {
+                    format!(
+                        "System UTC{:02}:{:02} vs {} UTC{:02}:{:02}. No traffic leaks, but the \
+                         offset still reads as your real location. Aegis can set the system \
+                         timezone to match your exit.",
+                        local_offset / 60,
+                        (local_offset % 60).abs(),
+                        region.timezone,
+                        alignment.target_offset_minutes / 60,
+                        (alignment.target_offset_minutes % 60).abs(),
+                    )
+                },
             });
         }
     }
@@ -815,19 +827,32 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
                 .to_owned(),
     });
 
-    // If smart mode detected an existing tunnel, record it as its own honest row.
+    // If smart mode detected an existing tunnel, record it as its own honest row. It is
+    // **informational**: the detector already verified the shape of the machine (a TUN of
+    // type 65534 that is up, a loopback proxy that answered a real handshake). Marking it
+    // "unverified" made a working VPN look like a failed check on every single scan.
     if let Some(found) = &detected {
         if found.kind != aegis_core::VpnKind::None {
+            let evidence = found
+                .providers
+                .iter()
+                .map(|provider| format!("{}: {}", provider.kind.label(), provider.name))
+                .collect::<Vec<_>>()
+                .join("; ");
             checks.push(LeakCheck {
                 id: "existing_tunnel".to_owned(),
                 label: "Existing tunnel".to_owned(),
-                value: format!(
-                    "{} · {}",
-                    found.kind.label(),
-                    found.target.as_deref().unwrap_or("—")
-                ),
-                state: CheckState::Unverified,
-                detail: found.summary.clone(),
+                value: format!("{} · {}", found.mode.label(), found.kind.label()),
+                state: if found.mode.has_tunnel() {
+                    CheckState::Verified
+                } else {
+                    CheckState::Simulated
+                },
+                detail: if evidence.is_empty() {
+                    found.summary.clone()
+                } else {
+                    format!("{} — {}", found.summary, evidence)
+                },
             });
         }
     }
@@ -1006,10 +1031,16 @@ pub fn leak_scan(settings: &Settings, detected: Option<Detected>) -> LeakReport 
     });
 
     // The verdict is about **leaks**, not about how much we like the exit node's
-    // reputation. Only these channels can make a connection "not secure". Exit-node
-    // quality, locale and the existing-tunnel note are advisory: they inform, they do
-    // not fail the security verdict (a datacenter exit with no leaks is still private).
-    const SECURITY_CHECKS: &[&str] = &["egress", "ipv6", "dns", "timezone"];
+    // reputation, and not about identity fingerprints. Only packet-leaking channels can
+    // make a connection "not secure":
+    //   * egress   — the exit did not change: traffic leaks.
+    //   * ipv6     — IPv6 escapes an IPv4 tunnel.
+    //   * dns      — the resolver outside the tunnel is still the local one.
+    // The timezone is deliberately NOT here: exiting a different country makes the
+    // timezone differ on every honest setup, so treating it as a leak left the verdict
+    // permanently "Attention" and the Connect button stuck on "still leaking". It is
+    // reported as an identity fingerprint instead (see `posture.identity`).
+    const SECURITY_CHECKS: &[&str] = &["egress", "ipv6", "dns"];
     let security_attention: Vec<&LeakCheck> = checks
         .iter()
         .filter(|c| SECURITY_CHECKS.contains(&c.id.as_str()) && c.state == CheckState::Attention)

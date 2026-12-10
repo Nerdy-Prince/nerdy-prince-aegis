@@ -523,15 +523,29 @@ pub fn detect(signals: &EnvSignals) -> Detected {
             "Browser WebRTC and DNS can still leak around a loopback proxy — Aegis checks both."
                 .to_owned(),
         );
+        // Lead with the whole picture: when a system tunnel is also up, say so first, so
+        // the user reads "your VPN is on" and not just "a proxy is running" — the shape that
+        // made "which VPN is on?" feel unanswered.
+        let summary = if tunnel_ifaces.is_empty() {
+            format!(
+                "A {} proxy is running on {}{owner} — Aegis can adopt it.",
+                hit.protocol().to_uppercase(),
+                hit.endpoint
+            )
+        } else {
+            format!(
+                "Your VPN is on ({}) and it also exposes a {} proxy on {}{owner}; Aegis uses that \
+                 endpoint and keeps its fail-closed rules on the tunnel.",
+                tunnel_ifaces.join(", "),
+                hit.protocol().to_uppercase(),
+                hit.endpoint
+            )
+        };
         return Detected {
             kind: VpnKind::LocalProxy,
             mode,
             target: Some(hit.endpoint.clone()),
-            summary: format!(
-                "A {} proxy is running on {}{owner} — Aegis can adopt it.",
-                hit.protocol().to_uppercase(),
-                hit.endpoint
-            ),
+            summary,
             gaps,
             can_adopt: true,
             tunnel_ifaces,

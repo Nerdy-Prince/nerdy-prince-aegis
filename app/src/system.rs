@@ -111,7 +111,8 @@ pub fn ipv6_disable_hint() -> &'static str {
 /// A short, honest statement of what this OS build can and cannot enforce.
 pub fn platform_note() -> &'static str {
     match std::env::consts::OS {
-        "linux" => "Linux: system proxy via GNOME gsettings. A real fail-closed kill switch needs nftables + root (see roadmap).",
+        "linux" => "Linux: desktop proxy (GNOME/XFCE/KDE) plus a session environment file. \
+                    A real fail-closed kill switch needs nftables + root (see roadmap).",
         "macos" => "macOS: system proxy via networksetup on the active service. Per-app tunneling needs a signed Network Extension.",
         "windows" => "Windows: system proxy via WinINET (HKCU). A real per-app tunnel needs WFP + a signed helper.",
         _ => "This platform is not fully supported yet.",
@@ -133,10 +134,7 @@ pub fn apply_system_proxy(profile: &ProxyProfile, bypass: &BypassPolicy) -> Resu
 /// Revert any Aegis-applied system proxy.
 pub fn revert_system_proxy() -> Result<String, String> {
     match std::env::consts::OS {
-        "linux" => {
-            gsettings(&["set", "org.gnome.system.proxy", "mode", "none"])?;
-            Ok("System proxy disabled (gsettings mode=none).".to_owned())
-        }
+        "linux" => revert_linux(),
         "macos" => {
             let service = macos_service()?;
             let _ = command_stdout(
@@ -194,23 +192,295 @@ fn bypass_list(bypass: &BypassPolicy) -> String {
 
 // ------------------------------------------------------------------------ linux
 
+/// The desktop's own proxy store, when it has one Aegis can write without root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesktopProxy {
+    /// GNOME/Cinnamon/MATE/Unity: `gsettings org.gnome.system.proxy.*`.
+    Gsettings,
+    /// KDE Plasma: `kwriteconfig5/6` proxy settings.
+    Kde,
+    /// XFCE: `xfconf-query` `xfce4-session` proxy settings.
+    Xfce,
+    /// No recognised backend: only the environment file applies.
+    None,
+}
+
+impl DesktopProxy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Gsettings => "GNOME/Cinnamon proxy",
+            Self::Kde => "KDE proxy",
+            Self::Xfce => "XFCE proxy",
+            Self::None => "desktop proxy settings (none found)",
+        }
+    }
+}
+
+/// Which desktop proxy backend this session has.
+///
+/// The old code only ever wrote `org.gnome.system.proxy`, so on a **non-GNOME** desktop
+/// (XFCE, KDE) the "apply system proxy" action silently did nothing while reporting
+/// success — the user could not tell the difference. Detection is driven by
+/// `XDG_CURRENT_DESKTOP` first, then by which tool actually exists.
+fn desktop_proxy() -> DesktopProxy {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .or_else(|_| std::env::var("DESKTOP_SESSION"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if (desktop.contains("kde") || desktop.contains("plasma"))
+        && (which("kwriteconfig6") || which("kwriteconfig5"))
+    {
+        return DesktopProxy::Kde;
+    }
+    if desktop.contains("xfce") && which("xfconf-query") {
+        return DesktopProxy::Xfce;
+    }
+    if (desktop.contains("gnome")
+        || desktop.contains("cinnamon")
+        || desktop.contains("mate")
+        || desktop.contains("unity")
+        || desktop.contains("pantheon"))
+        && which("gsettings")
+    {
+        return DesktopProxy::Gsettings;
+    }
+    // No hint (or an unknown desktop): fall back to whichever tool exists, gsettings
+    // first because it is the most widely shared.
+    if which("gsettings") {
+        return DesktopProxy::Gsettings;
+    }
+    if which("xfconf-query") {
+        return DesktopProxy::Xfce;
+    }
+    if which("kwriteconfig6") || which("kwriteconfig5") {
+        return DesktopProxy::Kde;
+    }
+    DesktopProxy::None
+}
+
+fn which(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
+/// Apply the proxy three ways, so at least one actually takes effect:
+///
+/// 1. **The desktop's own store** (gsettings / xfconf / kwriteconfig). This is what makes
+///    the setting visible in the desktop's Network settings and what most desktop apps
+///    honour through GIO.
+/// 2. **`~/.config/environment.d/aegis-proxy.conf`** — a systemd user-session drop-in read
+///    on the *next* login, so `*_PROXY` is set for the whole session. This is the one path
+///    that works on **every** desktop and for CLI tools.
+/// 3. A clear report of which of these applied and which apps are still not covered.
 fn apply_linux(profile: &ProxyProfile, bypass: &BypassPolicy) -> Result<String, String> {
     let port = profile.port.to_string();
-    gsettings(&["set", "org.gnome.system.proxy", "mode", "manual"])?;
-    for schema in [
-        "org.gnome.system.proxy.http",
-        "org.gnome.system.proxy.https",
-        "org.gnome.system.proxy.socks",
-    ] {
-        gsettings(&["set", schema, "host", &profile.host])?;
-        gsettings(&["set", schema, "port", &port])?;
+    let backend = desktop_proxy();
+    let mut notes: Vec<String> = Vec::new();
+
+    match backend {
+        DesktopProxy::Gsettings => {
+            gsettings(&["set", "org.gnome.system.proxy", "mode", "manual"])?;
+            for schema in [
+                "org.gnome.system.proxy.http",
+                "org.gnome.system.proxy.https",
+                "org.gnome.system.proxy.socks",
+            ] {
+                gsettings(&["set", schema, "host", &profile.host])?;
+                gsettings(&["set", schema, "port", &port])?;
+            }
+            let _ = gsettings(&[
+                "set",
+                "org.gnome.system.proxy",
+                "ignore-hosts",
+                &gsettings_array(&bypass_list(bypass)),
+            ]);
+            notes.push(format!("{} updated", backend.label()));
+        }
+        DesktopProxy::Xfce => {
+            // xfconf-query creates the property with -n/-t when it does not exist yet.
+            let set = |prop: &str, value: &str| -> Result<(), String> {
+                command_stdout(
+                    "xfconf-query",
+                    &[
+                        "-c",
+                        "xfce4-session",
+                        "-p",
+                        prop,
+                        "-n",
+                        "-t",
+                        "string",
+                        "-s",
+                        value,
+                    ],
+                )
+                .map(|_| ())
+            };
+            set("/startup/proxy/use", "1")?;
+            set(
+                "/startup/proxy/type",
+                if profile.kind.is_socks() { "2" } else { "1" },
+            )?;
+            set("/startup/proxy/host", &profile.host)?;
+            set("/startup/proxy/port", &port)?;
+            let _ = set(
+                "/startup/proxy/ignore-hosts",
+                &gsettings_array(&bypass_list(bypass)),
+            );
+            notes.push(format!("{} updated", backend.label()));
+        }
+        DesktopProxy::Kde => {
+            let tool = if which("kwriteconfig6") {
+                "kwriteconfig6"
+            } else {
+                "kwriteconfig5"
+            };
+            let kwrite = |group: &str, key: &str, value: &str| -> Result<(), String> {
+                command_stdout(
+                    tool,
+                    &[
+                        "--file",
+                        "kioslaverc",
+                        "--group",
+                        group,
+                        "--key",
+                        key,
+                        value,
+                    ],
+                )
+                .map(|_| ())
+            };
+            kwrite(
+                "Proxy Settings",
+                "ProxyType",
+                if profile.kind.is_socks() { "2" } else { "1" },
+            )?;
+            kwrite(
+                "Proxy Settings",
+                "httpProxy",
+                &format!("http://{}:{}", profile.host, port),
+            )?;
+            kwrite(
+                "Proxy Settings",
+                "socksProxy",
+                &format!("socks://{}:{}", profile.host, port),
+            )?;
+            notes.push(format!("{} updated", backend.label()));
+        }
+        DesktopProxy::None => {
+            notes.push("no desktop proxy backend found".to_owned());
+        }
     }
-    let ignore = gsettings_array(&bypass_list(bypass));
-    let _ = gsettings(&["set", "org.gnome.system.proxy", "ignore-hosts", &ignore]);
+
+    // The session-wide layer: environment.d, honoured on the next login by systemd user
+    // services and any process started from the desktop session.
+    match write_environment_d(profile, bypass) {
+        Ok(path) => notes.push(format!("session environment written ({})", path.display())),
+        Err(error) => notes.push(format!("session environment not written: {error}")),
+    }
+
     Ok(format!(
-        "System proxy set to {} (gsettings). Credentials are not written to the OS.",
-        profile.endpoint()
+        "Proxy {} applied for the next session: {}. Already-running apps pick it up on \
+         restart; apps that ignore the system proxy (some Electron/Java apps, containers) \
+         still need the per-app scope.",
+        profile.endpoint(),
+        notes.join("; ")
     ))
+}
+
+/// Path of Aegis' systemd user-session environment drop-in.
+fn environment_d_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    base.join("environment.d").join("aegis-proxy.conf")
+}
+
+/// Write (or remove) `~/.config/environment.d/aegis-proxy.conf`.
+fn write_environment_d(
+    profile: &ProxyProfile,
+    bypass: &BypassPolicy,
+) -> Result<std::path::PathBuf, String> {
+    let path = environment_d_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    let scheme = if profile.kind.is_socks() {
+        "socks5"
+    } else {
+        "http"
+    };
+    let uri = format!("{scheme}://{}:{}", profile.host, profile.port);
+    let no_proxy = bypass_list(bypass);
+    let body = format!(
+        "# Written by Nerdy Prince Aegis. Removed when you revert the system proxy.\n\
+         ALL_PROXY={uri}\n\
+         HTTP_PROXY={uri}\n\
+         HTTPS_PROXY={uri}\n\
+         http_proxy={uri}\n\
+         https_proxy={uri}\n\
+         NO_PROXY={no_proxy}\n\
+         no_proxy={no_proxy}\n"
+    );
+    std::fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Remove Aegis' environment drop-in, if present.
+fn clear_environment_d() -> Result<(), String> {
+    let path = environment_d_path();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("remove {}: {error}", path.display())),
+    }
+}
+
+/// Revert the desktop proxy and the environment drop-in.
+fn revert_linux() -> Result<String, String> {
+    let backend = desktop_proxy();
+    let mut notes: Vec<String> = Vec::new();
+    match backend {
+        DesktopProxy::Gsettings => {
+            gsettings(&["set", "org.gnome.system.proxy", "mode", "none"])?;
+            notes.push("GNOME proxy disabled".to_owned());
+        }
+        DesktopProxy::Xfce => {
+            let _ = command_stdout(
+                "xfconf-query",
+                &["-c", "xfce4-session", "-p", "/startup/proxy/use", "-s", "0"],
+            );
+            notes.push("XFCE proxy disabled".to_owned());
+        }
+        DesktopProxy::Kde => {
+            let tool = if which("kwriteconfig6") {
+                "kwriteconfig6"
+            } else {
+                "kwriteconfig5"
+            };
+            let _ = command_stdout(
+                tool,
+                &[
+                    "--file",
+                    "kioslaverc",
+                    "--group",
+                    "Proxy Settings",
+                    "--key",
+                    "ProxyType",
+                    "0",
+                ],
+            );
+            notes.push("KDE proxy disabled".to_owned());
+        }
+        DesktopProxy::None => notes.push("no desktop proxy backend found".to_owned()),
+    }
+    if let Err(error) = clear_environment_d() {
+        notes.push(format!("environment file: {error}"));
+    } else {
+        notes.push("session environment cleared".to_owned());
+    }
+    Ok(format!("System proxy reverted. {}", notes.join("; ")))
 }
 
 /// Format a comma-separated list as a gsettings `['a','b']` array literal.

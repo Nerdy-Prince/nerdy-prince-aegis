@@ -23,9 +23,18 @@ directIp: string | null,
  */
 exitIp: string | null, 
 /**
- * Human labels for the channels that still leak.
+ * Human labels for the channels that still leak **traffic** (IPv6, DNS, public
+ * IP). Only these decide the verdict: a channel listed here means real packets
+ * can escape outside the tunnel.
  */
 leaks: Array<string>, 
+/**
+ * Identity/fingerprint channels exposed without leaking any traffic — the system
+ * timezone, the locale. They make a person *look* like where they physically
+ * are, but no packet escapes, so they never turn a working tunnel into "leaking".
+ * Reported separately and honestly, each with an action that can truly close it.
+ */
+identity: Array<string>, 
 /**
  * Recommended next steps, safest first.
  */

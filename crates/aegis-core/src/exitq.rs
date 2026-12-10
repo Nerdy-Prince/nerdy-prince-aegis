@@ -100,7 +100,11 @@ pub fn classify(signals: &ExitSignals) -> ExitQuality {
         ExitKind::Datacenter
     } else if signals.proxy {
         score -= 20;
-        notes.push("Flagged as an open proxy.".to_owned());
+        notes.push(
+            "Reputation data flags this address as relay/proxy infrastructure — common for a \
+             VPN exit, and some sites use it to add friction."
+                .to_owned(),
+        );
         ExitKind::Datacenter
     } else {
         ExitKind::Unknown

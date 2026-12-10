@@ -148,6 +148,16 @@ fn print_rules() {
     } else {
         detected.tunnel_ifaces.clone()
     };
+    // A real fail-closed ruleset must also let the tunnel's own transport reach its
+    // server. Without a known server address, Aegis refuses `Tunnel` mode rather than
+    // emit a ruleset that would cut the tunnel down (see state::enforce_containment).
+    let settings = state::read_settings(&state::data_dir());
+    let endpoints: Vec<String> = settings
+        .tunnel_endpoints
+        .iter()
+        .filter(|endpoint| aegis_core::contain::endpoint_is_safe(endpoint))
+        .cloned()
+        .collect();
     for (label, mode) in [
         (
             "IPv6-only (no tunnel / proxy mode)",
@@ -160,6 +170,7 @@ fn print_rules() {
             tunnel_ifaces: ifaces.clone(),
             proxy_host: Some("127.0.0.1".to_owned()),
             proxy_port: Some(14986),
+            exit_endpoints: endpoints.clone(),
         };
         println!("=== {label} ===");
         match aegis_core::contain::ruleset(&c) {

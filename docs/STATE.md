@@ -9,7 +9,7 @@ Keep this file current. Everything needed to continue the project lives here or 
   X `Nerdy_Prince1`.
 - **Repo (public):** `github.com/Nerdy-Prince/nerdy-prince-aegis`
 - **Workspace path:** `/home/nerdy-prince/Documents/Default Project/nerdy-prince-aegis`
-- **Version:** workspace `0.6.0` (tag `v0.6.0`).
+- **Version:** workspace `0.11.0` (tag `v0.11.0`).
 - **Design:** calm slate (see `docs/DESIGN_SYSTEM.md`). One indigo brand hue; **green =
   confirmed safety only**; amber = warning; red = danger. Fonts: Inter + Space Mono
   (bundled). No neon, no glow spam.
@@ -21,6 +21,28 @@ Keep this file current. Everything needed to continue the project lives here or 
 | `app/` | **Current shell** `aegis-app`, bin `nerdy-prince-aegis` | pure Rust · egui/eframe **0.29.1** | ~50–85 MB |
 | `crates/aegis-core/` | Pure domain: audit, clock, regions, countries, report, settings, **proxy**, **posture**, **policy**, **exitq**, **env**, status, tunnel | pure Rust, 104 tests | — |
 | `src-tauri/` | **Legacy** Tauri/WebKit shell (kept for reference) | Tauri 2 | ~300 MB |
+
+## Shipped in v0.11.0 — the verdict finally makes sense
+
+The three things that made Aegis feel broken on a real, already-VPN'd machine.
+
+- **`posture::Posture` gained `identity: Vec<String>`**, separate from `leaks`. The timezone
+  moved out of `SECURITY_CHECKS` in `probe.rs` into this group. Exiting a different country
+  makes the offset differ by design, so counting it as a leak left every scan `Attention` and
+  the Connect button stuck on "still leaking". A tunnelled clean path is now `Contained`.
+- **`system::apply_linux` writes the right desktop store.** It detects the desktop
+  (`XDG_CURRENT_DESKTOP`, then which tool exists) and writes gsettings (GNOME), `xfconf-query`
+  (XFCE), or `kwriteconfig5/6` (KDE), **plus** `~/.config/environment.d/aegis-proxy.conf` for the
+  whole session. The old code only wrote gsettings and silently no-op'd elsewhere.
+- **`contain::Containment` gained `exit_endpoints`.** A fail-closed IPv4 drop must let the
+  tunnel's own encrypted transport reach its server, or it collapses the VPN. `Tunnel` mode now
+  permits those addresses and **refuses** (staying IPv6-only, with a reason) when they are
+  unknown. `Settings.tunnel_endpoints` holds them; a Settings field edits them; `--print-rules`
+  previews the result.
+- **`smart_mode` documented honestly**, and the detection summary leads with the whole picture
+  ("Your VPN is on (tun0) and it also exposes a SOCKS5 proxy…"). The launch detection scan
+  always runs (it is a read-only local read); `smart_mode` governs the extra periodic re-scan.
+- **"Existing tunnel" is informational** (`Verified` when a TUN is up, not `Unverified`).
 
 ## Shipped in v0.6.0 — a ground-up redesign
 

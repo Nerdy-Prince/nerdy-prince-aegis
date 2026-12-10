@@ -24,4 +24,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 anyhow = "1"
-aegis-core = { path = "../crates/aegis-core", version = "0.10.0" }
+aegis-core = { path = "../crates/aegis-core", version = "0.11.0" }

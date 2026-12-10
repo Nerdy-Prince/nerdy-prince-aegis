@@ -50,6 +50,14 @@ pub struct Containment {
     pub proxy_host: Option<String>,
     /// The loopback proxy port.
     pub proxy_port: Option<u16>,
+    /// The **exit endpoints** the tunnel's own encrypted transport must reach directly
+    /// (the VPN server's IPs, as `a.b.c.d/32` or a `v6/128`). In
+    /// [`ContainmentMode::Tunnel`] these are allowed out, because the encrypted packets
+    /// that *carry* the tunnel leave the machine toward the server on the physical NIC,
+    /// not on `tun0`. Without this, a fail-closed IPv4 drop cuts the tunnel's own
+    /// transport and the VPN collapses — the exact lockout the user saw. When these are
+    /// unknown, callers must not use `Tunnel` mode and must say so.
+    pub exit_endpoints: Vec<String>,
 }
 
 /// Validate an interface name so it can never break out of the quoted nft token.
@@ -60,6 +68,28 @@ pub fn iface_is_safe(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Validate an exit-endpoint CIDR so it can never break out of the nft token.
+///
+/// A bare IP without `/32` or `/128` is normalised in the caller; here we only require a
+/// dotted-quad or a colon-form address, optionally with a prefix — never arbitrary text.
+#[must_use]
+pub fn endpoint_is_safe(endpoint: &str) -> bool {
+    let value = endpoint.trim();
+    if value.is_empty() || value.len() > 64 {
+        return false;
+    }
+    let (addr, prefix) = match value.split_once('/') {
+        Some((addr, prefix)) => (addr, Some(prefix)),
+        None => (value, None),
+    };
+    if let Some(prefix) = prefix {
+        if prefix.parse::<u8>().map_or(true, |n| n > 128) {
+            return false;
+        }
+    }
+    addr.parse::<std::net::Ipv4Addr>().is_ok() || addr.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 /// Build the full ruleset text, including the table declaration.
@@ -114,9 +144,30 @@ pub fn ruleset(c: &Containment) -> Result<String, String> {
             if usable.is_empty() {
                 return Err("tunnel mode needs at least one safe tunnel interface name".to_owned());
             }
-            out.push_str("    # the only paths that may leave\n");
+            let underlay: Vec<&String> = c
+                .exit_endpoints
+                .iter()
+                .filter(|endpoint| endpoint_is_safe(endpoint))
+                .collect();
+            if underlay.is_empty() {
+                // Refusing here is the whole point: without allowing the tunnel's own
+                // server addresses, a fail-closed IPv4 drop cuts the tunnel's transport
+                // and collapses it. Better to say so than to lock the user out.
+                return Err(
+                    "tunnel mode needs the tunnel server's address(es); without them a \
+                     fail-closed IPv4 drop would cut the tunnel itself"
+                        .to_owned(),
+                );
+            }
+            out.push_str("    # the tunnelled traffic may leave on these\n");
             for iface in usable {
                 out.push_str(&format!("oifname \"{iface}\" accept\n"));
+            }
+            // The tunnel's encrypted transport travels toward its server directly, so only
+            // those addresses may leave on the physical link — never arbitrary traffic.
+            out.push_str("    # the tunnel's own encrypted transport to its server\n");
+            for endpoint in underlay {
+                out.push_str(&format!("ip daddr {endpoint} accept\n"));
             }
         }
     }
@@ -148,7 +199,7 @@ pub fn limitation(c: &Containment) -> &'static str {
             "IPv6 is closed. IPv4 still follows the OS proxy, so an app that ignores the proxy can reach IPv4 directly — switch to a tunnel to fail closed."
         }
         ContainmentMode::Tunnel => {
-            "All traffic not on the tunnel interface is dropped, including IPv6. Only the interface itself is trusted."
+            "All traffic not on the tunnel interface is dropped, including IPv6. Only the tunnel itself and its server's own address are allowed out — so the tunnel's transport keeps working while everything else fails closed."
         }
     }
 }
@@ -163,6 +214,7 @@ mod tests {
             tunnel_ifaces: Vec::new(),
             proxy_host: Some("127.0.0.1".to_owned()),
             proxy_port: Some(14986),
+            exit_endpoints: Vec::new(),
         }
     }
 
@@ -172,6 +224,7 @@ mod tests {
             tunnel_ifaces: vec!["tun0".to_owned()],
             proxy_host: None,
             proxy_port: None,
+            exit_endpoints: vec!["198.51.100.7/32".to_owned()],
         }
     }
 
@@ -205,6 +258,41 @@ mod tests {
     }
 
     #[test]
+    fn tunnel_mode_permits_the_tunnel_servers_own_address() {
+        // Regression: without this the fail-closed IPv4 drop cut the tunnel's own
+        // encrypted transport to its server, collapsing the VPN the user trusted.
+        let set = ruleset(&tunnel()).unwrap();
+        assert!(set.contains("ip daddr 198.51.100.7/32 accept"));
+        let server = set.find("ip daddr 198.51.100.7/32 accept").unwrap();
+        let drop = set.find("meta nfproto ipv4 drop").unwrap();
+        assert!(server < drop, "the server allow must precede the drop");
+    }
+
+    #[test]
+    fn tunnel_mode_without_a_server_address_refuses_rather_than_locks_out() {
+        // Better to refuse than to emit a ruleset that would cut the tunnel down.
+        let c = Containment {
+            mode: ContainmentMode::Tunnel,
+            tunnel_ifaces: vec!["tun0".to_owned()],
+            proxy_host: None,
+            proxy_port: None,
+            exit_endpoints: Vec::new(),
+        };
+        let err = ruleset(&c).unwrap_err();
+        assert!(err.contains("tunnel server"), "{err}");
+    }
+
+    #[test]
+    fn endpoint_validator_rejects_injection_and_bare_text() {
+        assert!(endpoint_is_safe("198.51.100.7/32"));
+        assert!(endpoint_is_safe("2001:db8::1/128"));
+        assert!(!endpoint_is_safe("198.51.100.7; drop"));
+        assert!(!endpoint_is_safe("example.com"));
+        assert!(!endpoint_is_safe("198.51.100.7/999"));
+        assert!(!endpoint_is_safe(""));
+    }
+
+    #[test]
     fn loopback_established_and_dhcp_always_pass() {
         let set = ruleset(&ipv6_only()).unwrap();
         assert!(set.contains("oifname \"lo\" accept"));
@@ -227,6 +315,7 @@ mod tests {
                 tunnel_ifaces: vec![bad.to_owned()],
                 proxy_host: None,
                 proxy_port: None,
+                exit_endpoints: vec!["198.51.100.7/32".to_owned()],
             };
             assert!(ruleset(&c).is_err(), "{bad:?} must be rejected");
         }
@@ -239,6 +328,7 @@ mod tests {
             tunnel_ifaces: Vec::new(),
             proxy_host: None,
             proxy_port: None,
+            exit_endpoints: vec!["198.51.100.7/32".to_owned()],
         };
         assert!(ruleset(&c).is_err());
     }
@@ -255,6 +345,7 @@ mod tests {
             ],
             proxy_host: None,
             proxy_port: None,
+            exit_endpoints: vec!["198.51.100.7/32".to_owned()],
         };
         let set = ruleset(&c).unwrap();
         assert!(set.contains("oifname \"tun0\" accept"));

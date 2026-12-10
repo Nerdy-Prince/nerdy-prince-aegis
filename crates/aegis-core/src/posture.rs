@@ -76,17 +76,37 @@ pub struct Posture {
     pub direct_ip: Option<String>,
     /// The tunnel exit public IP, if known.
     pub exit_ip: Option<String>,
-    /// Human labels for the channels that still leak.
+    /// Human labels for the channels that still leak **traffic** (IPv6, DNS, public
+    /// IP). Only these decide the verdict: a channel listed here means real packets
+    /// can escape outside the tunnel.
     pub leaks: Vec<String>,
+    /// Identity/fingerprint channels exposed without leaking any traffic — the system
+    /// timezone, the locale. They make a person *look* like where they physically
+    /// are, but no packet escapes, so they never turn a working tunnel into "leaking".
+    /// Reported separately and honestly, each with an action that can truly close it.
+    #[serde(default)]
+    pub identity: Vec<String>,
     /// Recommended next steps, safest first.
     pub actions: Vec<PostureAction>,
 }
 
 /// Classify the posture from observed signals. Pure; performs no I/O.
+///
+/// The verdict is about **traffic leaks** only. A channel that leaks identity without
+/// leaking packets (the timezone) is reported in [`Posture::identity`] and never turns
+/// a working tunnel into "leaking" — which is what made the verdict useless: on a
+/// machine deliberately exiting a different country, the timezone always differs, so
+/// every scan said "still leaking" no matter how clean the path was.
 #[must_use]
 pub fn assess(signals: &PostureSignals) -> Posture {
     let direct = signals.direct_ip.clone();
     let exit = signals.exit_ip.clone();
+
+    // Identity/fingerprint channels: real exposures, but not packet leaks.
+    let mut identity = Vec::new();
+    if signals.timezone_mismatch {
+        identity.push("timezone".to_owned());
+    }
 
     if !signals.proxy_configured {
         return Posture {
@@ -95,6 +115,7 @@ pub fn assess(signals: &PostureSignals) -> Posture {
             direct_ip: direct,
             exit_ip: exit,
             leaks: vec!["whole path".to_owned()],
+            identity: Vec::new(),
             actions: vec![PostureAction {
                 id: "set_proxy".to_owned(),
                 title: "Set a proxy profile".to_owned(),
@@ -116,6 +137,7 @@ pub fn assess(signals: &PostureSignals) -> Posture {
             direct_ip: direct,
             exit_ip: exit,
             leaks: Vec::new(),
+            identity,
             actions: vec![PostureAction {
                 id: "test_proxy".to_owned(),
                 title: "Test the proxy".to_owned(),
@@ -136,6 +158,7 @@ pub fn assess(signals: &PostureSignals) -> Posture {
             direct_ip: direct,
             exit_ip: exit,
             leaks: vec!["public IP".to_owned()],
+            identity,
             actions: vec![PostureAction {
                 id: "check_proxy".to_owned(),
                 title: "Check the proxy endpoint".to_owned(),
@@ -154,40 +177,60 @@ pub fn assess(signals: &PostureSignals) -> Posture {
     if signals.dns_leak {
         leaks.push("DNS".to_owned());
     }
-    if signals.timezone_mismatch {
-        leaks.push("timezone".to_owned());
-    }
 
     // When the system is already tunnelled, an equal direct/exit IP proves nothing about a
     // leak; report the measurable channels and say plainly that the baseline was tunnelled.
     if same_as_direct && signals.baseline_tunneled {
-        let summary = if leaks.is_empty() {
-            "Your system is already routed through a tunnel, so a direct baseline cannot be measured. No other channel was seen to leak."
-                .to_owned()
+        let mut summary = "Your system is already routed through a tunnel, so a direct \
+                           baseline cannot be measured."
+            .to_owned();
+        if leaks.is_empty() {
+            summary.push_str(" No traffic leak was measured.");
         } else {
-            format!(
-                "Your system is already routed through a tunnel; a direct baseline cannot be measured. These channels still leak: {}.",
+            summary.push_str(&format!(
+                " These channels still leak: {}.",
                 leaks.join(" and ")
-            )
-        };
+            ));
+        }
+        if !identity.is_empty() {
+            summary.push_str(&format!(
+                " Your {} still looks local, which is a fingerprint, not a leak.",
+                identity.join(" and ")
+            ));
+        }
         return Posture {
-            state: TunnelState::Partial,
+            state: if leaks.is_empty() {
+                TunnelState::Contained
+            } else {
+                TunnelState::Partial
+            },
             summary,
             direct_ip: direct,
             exit_ip: exit,
             leaks: leaks.clone(),
-            actions: leak_actions(&leaks),
+            identity: identity.clone(),
+            actions: post_actions(&leaks, &identity),
         };
     }
 
     if leaks.is_empty() {
+        let summary = if identity.is_empty() {
+            "The exit changed and no measured channel leaks.".to_owned()
+        } else {
+            format!(
+                "Your traffic is tunnelled and no channel leaks. Your {} still looks local — a \
+                 fingerprint, not a leak.",
+                identity.join(" and ")
+            )
+        };
         Posture {
             state: TunnelState::Contained,
-            summary: "The exit changed and no measured channel leaks.".to_owned(),
+            summary,
             direct_ip: direct,
             exit_ip: exit,
             leaks,
-            actions: Vec::new(),
+            identity: identity.clone(),
+            actions: post_actions(&[], &identity),
         }
     } else {
         let summary = format!("Exit changed, but {} still leaks.", leaks.join(" and "));
@@ -196,10 +239,28 @@ pub fn assess(signals: &PostureSignals) -> Posture {
             summary,
             direct_ip: direct,
             exit_ip: exit,
-            actions: leak_actions(&leaks),
+            actions: post_actions(&leaks, &identity),
             leaks,
+            identity,
         }
     }
+}
+
+/// Recommended actions for the leaking and identity channels, safest first.
+fn post_actions(leaks: &[String], identity: &[String]) -> Vec<PostureAction> {
+    let mut actions = leak_actions(leaks);
+    if identity.iter().any(|l| l == "timezone") {
+        actions.push(PostureAction {
+            id: "fix_timezone".to_owned(),
+            title: "Align the clock to your exit".to_owned(),
+            detail: "Your system's UTC offset still reads as your real location. Needing admin \
+                     rights, Aegis can set the system timezone to match the region you exit \
+                     from, so the clock stops identifying you."
+                .to_owned(),
+            safe_auto: false,
+        });
+    }
+    actions
 }
 
 /// Recommended actions for a set of leaking channels, safest first.
@@ -221,14 +282,6 @@ fn leak_actions(leaks: &[String]) -> Vec<PostureAction> {
             detail: "IPv6 is reachable directly; route it through the tunnel or disable it."
                 .to_owned(),
             safe_auto: false,
-        });
-    }
-    if leaks.iter().any(|l| l == "timezone") {
-        actions.push(PostureAction {
-            id: "fix_timezone".to_owned(),
-            title: "Align the timezone".to_owned(),
-            detail: "The clock's UTC offset disagrees with your exit region.".to_owned(),
-            safe_auto: true,
         });
     }
     actions
@@ -272,13 +325,15 @@ mod tests {
 
     #[test]
     fn matching_exit_with_a_tunneled_baseline_is_not_reported_as_a_false_leak() {
-        // A pre-existing TUN VPN means the direct baseline is itself tunnelled.
+        // A pre-existing TUN VPN means the direct baseline is itself tunnelled. With no
+        // other channel leaking, the path is *contained* — reporting Partial forever was
+        // the bug that kept the Connect button stuck on "still leaking".
         let posture = assess(&PostureSignals {
             exit_ip: Some("203.0.113.10".to_owned()),
             baseline_tunneled: true,
             ..signals()
         });
-        assert_eq!(posture.state, TunnelState::Partial);
+        assert_eq!(posture.state, TunnelState::Contained);
         assert!(posture.leaks.is_empty());
         assert!(posture.summary.contains("already routed through a tunnel"));
     }
@@ -301,15 +356,31 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_and_timezone_make_it_partial() {
+    fn ipv6_and_dns_make_it_partial() {
         let posture = assess(&PostureSignals {
             ipv6_leak: true,
-            timezone_mismatch: true,
+            dns_leak: true,
             ..signals()
         });
         assert_eq!(posture.state, TunnelState::Partial);
         assert_eq!(posture.leaks.len(), 2);
         assert_eq!(posture.actions.len(), 2);
+    }
+
+    #[test]
+    fn a_timezone_mismatch_is_a_fingerprint_not_a_leak() {
+        // The whole point of a tunnel is to exit a different country, so the timezone
+        // will differ on every honest setup. It must be reported, but it must NOT turn a
+        // clean, tunnelled path into "leaking" — that made the verdict permanently red.
+        let posture = assess(&PostureSignals {
+            timezone_mismatch: true,
+            ..signals()
+        });
+        assert_eq!(posture.state, TunnelState::Contained);
+        assert!(posture.leaks.is_empty(), "timezone is not a traffic leak");
+        assert_eq!(posture.identity, vec!["timezone".to_owned()]);
+        assert!(posture.summary.contains("fingerprint"));
+        assert!(posture.actions.iter().any(|a| a.id == "fix_timezone"));
     }
 
     #[test]
@@ -321,5 +392,20 @@ mod tests {
         assert_eq!(posture.state, TunnelState::Partial);
         assert_eq!(posture.leaks, vec!["DNS".to_owned()]);
         assert_eq!(posture.actions[0].id, "fix_dns");
+    }
+
+    #[test]
+    fn a_tunnelled_clean_path_with_only_a_timezone_gap_is_contained() {
+        // The live shape: a pre-existing TUN means the baseline matches the exit, and the
+        // only thing left is the timezone. This used to report Partial forever.
+        let posture = assess(&PostureSignals {
+            exit_ip: Some("203.0.113.10".to_owned()),
+            baseline_tunneled: true,
+            timezone_mismatch: true,
+            ..signals()
+        });
+        assert_eq!(posture.state, TunnelState::Contained);
+        assert!(posture.leaks.is_empty());
+        assert_eq!(posture.identity, vec!["timezone".to_owned()]);
     }
 }

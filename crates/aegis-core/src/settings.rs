@@ -159,6 +159,12 @@ pub struct Settings {
     /// Install a fail-closed nftables ruleset while connected (requires admin).
     #[serde(default)]
     pub kill_switch: bool,
+    /// The tunnel server's own address(es) (the VPN endpoint), as `a.b.c.d/32` or a
+    /// `v6/128`. The fail-closed ruleset must let the tunnel's encrypted transport reach
+    /// these directly, or a fail-closed IPv4 drop would cut the tunnel itself. Only used
+    /// when `kill_switch` is on and a tunnel is present.
+    #[serde(default)]
+    pub tunnel_endpoints: Vec<String>,
 }
 
 impl Default for Settings {
@@ -182,6 +188,7 @@ impl Default for Settings {
             keep_system_proxy: false,
             admin_mode: true,
             kill_switch: false,
+            tunnel_endpoints: Vec::new(),
         }
     }
 }

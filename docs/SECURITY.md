@@ -78,19 +78,31 @@ The app reports facts, not slogans.
 | Egress IPv4/IPv6 | HTTP echo probes through and around the tunnel | Verified / Unverified / Attention |
 | IPv6 escape | Direct IPv6 echo reachability | Attention when reachable |
 | DNS | Resolver identity through and around the tunnel | Verified / Attention / Unverified |
-| Timezone | System API compare, DST-aware | Verified / Attention |
+| Timezone | System API compare, DST-aware | **Identity fingerprint** (Verified / Attention), never a traffic leak |
 | Clock drift | SNTP, with an HTTP `Date` fallback | Verified / Unverified |
-| Exit quality | Reputation flags + RDAP registered country + owner | Attention when weak |
+| Exit quality | Reputation flags + RDAP registered country + owner | Advisory only — never fails the verdict |
 | Home country | Every probe that points back home | Alert (its own banner) |
 | WebRTC | Belongs to browsers; the shell states `not applicable` | Unsupported |
 | Per-app scope | Env-based launch + process-family detection | Preview / Unsupported with reason |
+
+**Leak vs fingerprint.** Only a channel that lets a **packet** escape outside the tunnel is a
+`leak` and can fail the verdict (egress, IPv6, DNS). A channel that exposes *identity* without
+leaking traffic (the system timezone, the locale) is a **fingerprint**: reported separately, with
+its own action, and it never turns a working tunnel into "leaking". Exiting a different country
+makes the timezone differ by design, so counting it as a leak made every scan red.
 
 **Baseline rule:** when the system is *already* routed through a tunnel, an equal
  direct/exit IP is **not** reported as a leak — Aegis says the baseline is tunnelled and
  lists only the channels it could actually measure. It never invents a leak to look busy.
 
-**Fail-closed rule:** if the tunnel or kill-switch state is unknown, the dashboard shows
-`NOT PROTECTED` in red and blocks actions that would create traffic. It never guesses.
+**Fail-closed rule:** the fail-closed ruleset is only emitted when Aegis knows both the tunnel
+ interface and the tunnel **server's** address; otherwise it stays on the IPv6-only closure and
+ says why, rather than cut the tunnel's own transport. If the tunnel or kill-switch state is
+ unknown, the dashboard shows `NOT PROTECTED` in red and blocks actions that would create traffic.
+
+**System-proxy rule:** `apply system proxy` writes the desktop's own store (GNOME gsettings,
+ XFCE `xfconf-query`, KDE `kwriteconfig5/6`) **and** a session `environment.d` drop-in. It says
+ which layers it wrote and which apps (that ignore the system proxy) still need the per-app scope.
 
 ## 7. Per-OS constraints (planned, not faked)
 

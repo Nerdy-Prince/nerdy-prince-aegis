@@ -82,4 +82,11 @@ adminMode: boolean,
 /**
  * Install a fail-closed nftables ruleset while connected (requires admin).
  */
-killSwitch: boolean, };
+killSwitch: boolean, 
+/**
+ * The tunnel server's own address(es) (the VPN endpoint), as `a.b.c.d/32` or a
+ * `v6/128`. The fail-closed ruleset must let the tunnel's encrypted transport reach
+ * these directly, or a fail-closed IPv4 drop would cut the tunnel itself. Only used
+ * when `kill_switch` is on and a tunnel is present.
+ */
+tunnelEndpoints: Array<string>, };

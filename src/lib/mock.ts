@@ -67,6 +67,7 @@ let settings: Settings = {
   keepSystemProxy: false,
   adminMode: true,
   killSwitch: false,
+  tunnelEndpoints: [],
 };
 let armed = false;
 let shieldSince: string | null = null;

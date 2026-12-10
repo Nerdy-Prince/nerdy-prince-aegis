@@ -242,6 +242,8 @@ pub struct AegisApp {
     pub edit_cidr: String,
     /// Editable route-preview host field.
     pub edit_preview_host: String,
+    /// Editable comma-separated list of the tunnel server's own address(es).
+    pub edit_tunnel_endpoints: String,
     /// Latest route-preview decision.
     pub route_preview: Option<RouteDecision>,
     /// Detected process families.
@@ -327,6 +329,7 @@ impl AegisApp {
             edit_domain: String::new(),
             edit_cidr: String::new(),
             edit_preview_host: "digikala.ir".to_owned(),
+            edit_tunnel_endpoints: settings.tunnel_endpoints.join(", "),
             route_preview: None,
             settings,
             started: Instant::now(),
@@ -929,8 +932,8 @@ impl AegisApp {
             Err(error) => self.contain_error = Some(format!("IPv6: {error}")),
         }
 
-        // 2) Install the fail-closed ruleset when tunnel interfaces are known, else the
-        //    IPv6-only closure (safe with just a loopback proxy).
+        // 2) Install the fail-closed ruleset when the tunnel **and its server address** are
+        //    both known, else the IPv6-only closure (safe with just a loopback proxy).
         //
         // The interface list comes from the detector and is present even when a loopback
         // proxy is the adoptable provider — the earlier version only read it out of a
@@ -947,16 +950,38 @@ impl AegisApp {
             tunnel_ifaces = crate::detect::tunnel_interfaces();
         }
 
-        let mode = if self.settings.kill_switch && !tunnel_ifaces.is_empty() {
+        // The tunnel server's own addresses. Without them a fail-closed IPv4 drop would cut
+        // the tunnel's encrypted transport and collapse the VPN — so Aegis refuses Tunnel
+        // mode and stays on the IPv6-only closure, saying exactly why.
+        let exit_endpoints: Vec<String> = self
+            .settings
+            .tunnel_endpoints
+            .iter()
+            .filter(|endpoint| aegis_core::contain::endpoint_is_safe(endpoint))
+            .cloned()
+            .collect();
+
+        let want_tunnel = self.settings.kill_switch && !tunnel_ifaces.is_empty();
+        let mode = if want_tunnel && !exit_endpoints.is_empty() {
             aegis_core::ContainmentMode::Tunnel
         } else {
             aegis_core::ContainmentMode::Ipv6Only
         };
+        if want_tunnel && exit_endpoints.is_empty() {
+            self.contain_error = Some(
+                "Your VPN's server address is not set, so a fail-closed IPv4 ruleset would cut \
+                 the tunnel itself. IPv6 is closed; add the server address under Settings to \
+                 fail closed on IPv4 too."
+                    .to_owned(),
+            );
+            notes.push("IPv4 left to the VPN (server address not set)".to_owned());
+        }
         let containment = aegis_core::Containment {
             mode,
             tunnel_ifaces,
             proxy_host: Some(self.settings.proxy.host.clone()),
             proxy_port: Some(self.settings.proxy.port),
+            exit_endpoints,
         };
         match helper.apply(&containment) {
             Ok(()) => {
@@ -1607,9 +1632,11 @@ impl AegisApp {
         self.poll_jobs(ctx);
         self.expire_stale_job();
         // One-shot smart-mode scan on the first frame: find any VPN/proxy already
-        // running so the Home card can offer to adopt it. This is read-only and
-        // local (reads /proc and does loopback handshakes only), so it always runs
-        // — the user should never have to go hunting for a "detect" button.
+        // running so the Home card can offer to adopt it. This is read-only and local
+        // (reads /proc and does loopback handshakes only), so it **always** runs — the
+        // user should never have to go hunting for a "detect" button, and "which VPN is
+        // on right now?" must have an answer on open. `smart_mode` governs whether Aegis
+        // additionally re-scans on its own over time; it never suppresses this first read.
         if !self.boot_detected {
             self.boot_detected = true;
             self.start_detect();
