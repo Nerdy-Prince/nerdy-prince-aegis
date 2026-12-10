@@ -53,16 +53,17 @@ tightens the honesty of the detection and the leak report.
 - **The detection summary leads with the whole picture.** On a "VPN + proxy" machine it now
   says *"Your VPN is on (tun0) and it also exposes a SOCKS5 proxy…"* instead of starting with
   the proxy, so "which VPN is on?" is answered at a glance. The launch scan always runs (it is a
-  read-only local read); `smart_mode` governs the extra periodic re-scan.
+  read-only local read); **`smart_mode` is now actually honoured** — with it on, Aegis re-detects
+  after every check so a client that connected since launch is reflected without a manual scan.
 - **Exit-node quality is worded honestly.** The free reputation endpoint calls almost every
   datacenter/VPN address an "open proxy"; that panel now explains it is relay/datacenter
   infrastructure common to VPN exits, still a risk estimate, never a guarantee.
 
 ## Tests
 
-- `cargo test --workspace` — **183 tests** (134 core + 49 app), including new regression tests:
+- `cargo test --workspace` — **184 tests** (134 core + 50 app), including new regression tests:
   timezone is a fingerprint not a leak; a tunnelled clean path is contained; the fail-closed
   ruleset permits the server address and refuses without it; the exit-endpoint validator rejects
-  injection and bare text.
+  injection and bare text; the containment mode needs both a tunnel and its server address.
 
 — crafted by [Nerdy Prince](https://github.com/Nerdy-Prince) · [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)

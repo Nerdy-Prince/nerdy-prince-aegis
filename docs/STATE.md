@@ -39,9 +39,9 @@ The three things that made Aegis feel broken on a real, already-VPN'd machine.
   permits those addresses and **refuses** (staying IPv6-only, with a reason) when they are
   unknown. `Settings.tunnel_endpoints` holds them; a Settings field edits them; `--print-rules`
   previews the result.
-- **`smart_mode` documented honestly**, and the detection summary leads with the whole picture
-  ("Your VPN is on (tun0) and it also exposes a SOCKS5 proxy…"). The launch detection scan
-  always runs (it is a read-only local read); `smart_mode` governs the extra periodic re-scan.
+- **`smart_mode` governs the periodic re-detect** (the launch scan always runs — it is a
+  read-only local read), and the detection summary leads with the whole picture ("Your VPN is
+  on (tun0) and it also exposes a SOCKS5 proxy…").
 - **"Existing tunnel" is informational** (`Verified` when a TUN is up, not `Unverified`).
 
 ## Shipped in v0.6.0 — a ground-up redesign

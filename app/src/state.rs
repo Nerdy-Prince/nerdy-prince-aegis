@@ -163,6 +163,23 @@ pub enum Elevation {
     Granted,
 }
 
+/// Whether the fail-closed `Tunnel` ruleset may be built.
+///
+/// It requires both a tunnel interface **and** the tunnel server's own address(es): a
+/// fail-closed IPv4 drop that does not let the tunnel's encrypted transport reach its
+/// server would cut the VPN down. When either is missing, Aegis degrades to the IPv6-only
+/// closure (safe, honest) instead of locking the user out.
+fn containment_mode_for(
+    want_tunnel: bool,
+    have_server_address: bool,
+) -> aegis_core::ContainmentMode {
+    if want_tunnel && have_server_address {
+        aegis_core::ContainmentMode::Tunnel
+    } else {
+        aegis_core::ContainmentMode::Ipv6Only
+    }
+}
+
 /// A process-family launched through Aegis with the proxy environment applied.
 #[derive(Clone)]
 pub struct LaunchedApp {
@@ -962,11 +979,7 @@ impl AegisApp {
             .collect();
 
         let want_tunnel = self.settings.kill_switch && !tunnel_ifaces.is_empty();
-        let mode = if want_tunnel && !exit_endpoints.is_empty() {
-            aegis_core::ContainmentMode::Tunnel
-        } else {
-            aegis_core::ContainmentMode::Ipv6Only
-        };
+        let mode = containment_mode_for(want_tunnel, !exit_endpoints.is_empty());
         if want_tunnel && exit_endpoints.is_empty() {
             self.contain_error = Some(
                 "Your VPN's server address is not set, so a fail-closed IPv4 ruleset would cut \
@@ -1117,6 +1130,7 @@ impl AegisApp {
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        let mut refresh_detect = false;
         loop {
             match self.receiver.try_recv() {
                 Ok(Msg::Reach(result)) => {
@@ -1207,6 +1221,12 @@ impl AegisApp {
                             // The automatic post-connect check settles the big button.
                             if self.link != Link::Off {
                                 self.settle_link_from_report();
+                            }
+                            // Smart mode: refresh "which VPN is on right now" after every
+                            // check, so a client that connected or renamed its interface
+                            // since launch is reflected without a manual detect.
+                            if self.settings.smart_mode && self.busy.is_none() {
+                                refresh_detect = true;
                             }
                         }
                         Err(error) => {
@@ -1308,6 +1328,9 @@ impl AegisApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             }
+        }
+        if refresh_detect {
+            self.start_detect();
         }
         if self.busy.is_some() {
             ctx.request_repaint_after(Duration::from_millis(60));
@@ -1922,6 +1945,16 @@ mod tests {
         app.adopt_detected();
         assert_eq!(app.settings.proxy.host, "127.0.0.1");
         assert_eq!(app.settings.proxy.port, 14986);
+    }
+
+    #[test]
+    fn a_fail_closed_ruleset_needs_both_a_tunnel_and_its_server_address() {
+        use aegis_core::ContainmentMode;
+        // Kill switch off, or no tunnel: IPv6-only is the only safe option.
+        assert_eq!(containment_mode_for(false, true), ContainmentMode::Ipv6Only);
+        assert_eq!(containment_mode_for(true, false), ContainmentMode::Ipv6Only);
+        // Both present: the real fail-closed ruleset, which also permits the server.
+        assert_eq!(containment_mode_for(true, true), ContainmentMode::Tunnel);
     }
 
     #[test]
