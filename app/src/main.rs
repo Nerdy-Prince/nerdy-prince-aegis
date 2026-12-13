@@ -50,10 +50,25 @@ fn main() -> eframe::Result {
     }
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 840.0])
-            .with_min_inner_size([720.0, 520.0])
-            .with_title("Nerdy Prince Aegis"),
+        viewport: {
+            let mut vp = egui::ViewportBuilder::default()
+                .with_inner_size([1280.0, 840.0])
+                .with_min_inner_size([720.0, 520.0])
+                .with_title("Nerdy Prince Aegis");
+            // The window/taskbar icon comes from the Aegis brand mark (the
+            // indigo shield), rendered at 64x64 by scripts/make_app_icons.py
+            // into app/assets/window_icon_64.rgba (raw RGBA, unmultiplied).
+            // IconData needs exactly width*height*4 bytes; a missing or
+            // truncated file just leaves the default icon, never a panic.
+            if let Some(icon) = window_icon() {
+                vp = vp.with_icon(egui::IconData {
+                    rgba: icon,
+                    width: 64,
+                    height: 64,
+                });
+            }
+            vp
+        },
         ..Default::default()
     };
 
@@ -62,6 +77,18 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(state::AegisApp::new(cc)))),
     )
+}
+
+/// Load the 64x64 RGBA window-icon asset, if it is present and well-formed.
+/// Embedded at compile time so a packaged binary carries its icon without any
+/// runtime file path to get wrong.
+fn window_icon() -> Option<Vec<u8>> {
+    const ICON: &[u8] = include_bytes!("../assets/window_icon_64.rgba");
+    if ICON.len() == 64 * 64 * 4 {
+        Some(ICON.to_vec())
+    } else {
+        None
+    }
 }
 
 /// Headless probe self-test (`--selftest`): runs the real reachability and leak checks
