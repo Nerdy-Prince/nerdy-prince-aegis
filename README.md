@@ -3,7 +3,7 @@
 **by [Nerdy Prince](https://github.com/Nerdy-Prince) · [github.com/Nerdy-Prince/nerdy-prince-aegis](https://github.com/Nerdy-Prince/nerdy-prince-aegis) · [X @Nerdy_Prince1](https://x.com/Nerdy_Prince1)**
 
 [![latest release](https://img.shields.io/github/v/release/Nerdy-Prince/nerdy-prince-aegis?label=release&color=737bf6)](https://github.com/Nerdy-Prince/nerdy-prince-aegis/releases)
-[![license](https://img.shields.io/badge/license-MIT-737bf6)](LICENSE)
+[![license](https://img.shields.io/badge/license-MITNC-1.0-blue)](LICENSE)
 [![pure rust](https://img.shields.io/badge/shell-pure%20rust-737bf6)](#)
 
 A local-first desktop command center for people living under sanctions and network
