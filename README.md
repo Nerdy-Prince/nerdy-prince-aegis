@@ -1,3 +1,5 @@
+![Aegis — Per-app tunnels & network identity](.github/np/banner.png)
+
 # Nerdy Prince Aegis
 
 **by [Nerdy Prince](https://github.com/Nerdy-Prince) · [github.com/Nerdy-Prince/nerdy-prince-aegis](https://github.com/Nerdy-Prince/nerdy-prince-aegis) · [X @Nerdy_Prince1](https://x.com/Nerdy_Prince1)**
