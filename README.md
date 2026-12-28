@@ -1,6 +1,8 @@
-![Aegis — Per-app tunnels & network identity](.github/np/banner.png)
+# <img src=".github/np/logo.svg" width="44" height="44" align="absmiddle" alt=""> Aegis
 
-# Nerdy Prince Aegis
+Aegis brings time zone settings, network identity and per-app tunnels into one desktop interface. It runs locally without a web engine.
+
+![Aegis — Per-app tunnels & network identity](.github/np/banner.png)
 
 **by [Nerdy Prince](https://github.com/Nerdy-Prince) · [github.com/Nerdy-Prince/nerdy-prince-aegis](https://github.com/Nerdy-Prince/nerdy-prince-aegis) · [X @Nerdy_Prince1](https://x.com/Nerdy_Prince1)**
 
